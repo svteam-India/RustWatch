@@ -1,0 +1,182 @@
+//! SQLite storage for users (RBAC) and cameras, using bundled SQLite.
+
+use crate::camera::CameraKind;
+use rusqlite::{params, Connection, OptionalExtension};
+use std::path::Path;
+
+/// Role-based access control levels.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Role {
+    Admin,
+    Operator,
+    Viewer,
+}
+
+impl Role {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Role::Admin => "Admin",
+            Role::Operator => "Operator",
+            Role::Viewer => "Viewer",
+        }
+    }
+
+    pub fn from_str(s: &str) -> Option<Role> {
+        match s {
+            "Admin" => Some(Role::Admin),
+            "Operator" => Some(Role::Operator),
+            "Viewer" => Some(Role::Viewer),
+            _ => None,
+        }
+    }
+
+    /// Add/remove cameras and see raw RTSP URLs.
+    pub fn can_manage_cameras(self) -> bool {
+        matches!(self, Role::Admin)
+    }
+
+    /// Take snapshots and toggle recording (Admin and Operator).
+    pub fn can_operate(self) -> bool {
+        matches!(self, Role::Admin | Role::Operator)
+    }
+}
+
+impl std::fmt::Display for Role {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct User {
+    pub username: String,
+    pub role: Role,
+}
+
+#[derive(Debug, Clone)]
+pub struct CameraRecord {
+    pub id: i64,
+    pub name: String,
+    pub kind: CameraKind,
+    pub source: String,
+}
+
+/// Local SQLite database handle. Used from the UI thread only.
+pub struct Database {
+    conn: Connection,
+}
+
+impl Database {
+    pub fn open(path: impl AsRef<Path>) -> rusqlite::Result<Self> {
+        let conn = Connection::open(path)?;
+        conn.execute_batch(
+            "PRAGMA journal_mode = WAL;
+             CREATE TABLE IF NOT EXISTS users (
+                 id            INTEGER PRIMARY KEY AUTOINCREMENT,
+                 username      TEXT NOT NULL UNIQUE,
+                 password_hash TEXT NOT NULL,
+                 role          TEXT NOT NULL,
+                 created_at    TEXT NOT NULL DEFAULT (datetime('now'))
+             );
+             CREATE TABLE IF NOT EXISTS cameras (
+                 id         INTEGER PRIMARY KEY AUTOINCREMENT,
+                 name       TEXT NOT NULL,
+                 kind       TEXT NOT NULL,
+                 source     TEXT NOT NULL,
+                 created_at TEXT NOT NULL DEFAULT (datetime('now'))
+             );",
+        )?;
+        Ok(Self { conn })
+    }
+
+    pub fn user_count(&self) -> rusqlite::Result<i64> {
+        self.conn
+            .query_row("SELECT COUNT(*) FROM users", [], |row| row.get(0))
+    }
+
+    pub fn create_user(
+        &self,
+        username: &str,
+        password_hash: &str,
+        role: Role,
+    ) -> rusqlite::Result<User> {
+        self.conn.execute(
+            "INSERT INTO users (username, password_hash, role) VALUES (?1, ?2, ?3)",
+            params![username, password_hash, role.as_str()],
+        )?;
+        Ok(User {
+            username: username.to_string(),
+            role,
+        })
+    }
+
+    /// Find a user by name and return the user plus the stored password hash.
+    pub fn find_user(&self, username: &str) -> rusqlite::Result<Option<(User, String)>> {
+        let row = self
+            .conn
+            .query_row(
+                "SELECT username, role, password_hash FROM users WHERE username = ?1",
+                params![username],
+                |row| {
+                    Ok((
+                        row.get::<_, String>(0)?,
+                        row.get::<_, String>(1)?,
+                        row.get::<_, String>(2)?,
+                    ))
+                },
+            )
+            .optional()?;
+        Ok(row.and_then(|(username, role, hash)| {
+            Role::from_str(&role).map(|role| (User { username, role }, hash))
+        }))
+    }
+
+    pub fn add_camera(
+        &self,
+        name: &str,
+        kind: CameraKind,
+        source: &str,
+    ) -> rusqlite::Result<CameraRecord> {
+        self.conn.execute(
+            "INSERT INTO cameras (name, kind, source) VALUES (?1, ?2, ?3)",
+            params![name, kind.as_str(), source],
+        )?;
+        Ok(CameraRecord {
+            id: self.conn.last_insert_rowid(),
+            name: name.to_string(),
+            kind,
+            source: source.to_string(),
+        })
+    }
+
+    pub fn remove_camera(&self, id: i64) -> rusqlite::Result<()> {
+        self.conn
+            .execute("DELETE FROM cameras WHERE id = ?1", params![id])?;
+        Ok(())
+    }
+
+    pub fn cameras(&self) -> rusqlite::Result<Vec<CameraRecord>> {
+        let mut stmt =
+            self.conn
+                .prepare("SELECT id, name, kind, source FROM cameras ORDER BY id ASC")?;
+        let rows = stmt.query_map([], |row| {
+            Ok((
+                row.get::<_, i64>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+                row.get::<_, String>(3)?,
+            ))
+        })?;
+        let mut out = Vec::new();
+        for row in rows {
+            let (id, name, kind, source) = row?;
+            out.push(CameraRecord {
+                id,
+                name,
+                kind: CameraKind::from_str(&kind).unwrap_or(CameraKind::TestPattern),
+                source,
+            });
+        }
+        Ok(out)
+    }
+}

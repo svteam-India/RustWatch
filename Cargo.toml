@@ -1,0 +1,18 @@
+[package]
+name = "rustwatch"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+description = "A fast, lightweight desktop CCTV viewer and motion-recording dashboard built in pure Rust with egui, SQLite RBAC authentication, and multi-stream RTSP support."
+
+[dependencies]
+eframe = "0.31"
+egui = "0.31"
+tokio = { version = "1", features = ["rt-multi-thread", "sync", "time"] }
+rusqlite = { version = "0.32", features = ["bundled"] }
+argon2 = { version = "0.5", features = ["std", "rand"] }
+image = { version = "0.25", default-features = false, features = ["png"] }
+chrono = "0.4"
+
+[profile.release]
+opt-level = 2

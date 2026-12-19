@@ -1,0 +1,152 @@
+# RustWatch
+
+[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
+
+A fast, lightweight desktop CCTV viewer and motion-recording dashboard built in pure Rust with egui, SQLite RBAC authentication, and multi-stream RTSP support.
+
+## Features
+
+- **Local RBAC login** with Argon2 password hashing and SQLite storage.
+  - First launch shows a **First-Time Admin Setup** screen.
+  - Later launches show a centered **login screen** before the dashboard unlocks.
+  - Roles:
+    | Role | Permissions |
+    | ------------ | ------------------------------------------------------------ |
+    | **Admin** | Everything: add/remove cameras, view raw RTSP URLs, snapshots, recording |
+    | **Operator** | View live feeds, take snapshots, toggle recording |
+    | **Viewer** | View live feeds only |
+  - **Auto-lock**: the session locks back to the login screen after 5 minutes of no input. You can also lock it manually.
+- **Multi-camera grid** with `1x1`, `2x2` and `3x3` layouts.
+- **Camera sources**:
+  - **Test Pattern / Simulated Feed**: built in, no camera and no ffmpeg needed.
+  - **RTSP URL**: decoded by an `ffmpeg` child process.
+  - **Local video file**: decoded by an `ffmpeg` child process.
+- **Non-blocking video pipeline**: each camera runs in a Tokio task and sends the newest frame over a `watch` channel. The UI only uploads new frames to a GPU texture, so it never blocks.
+- **Graceful fallback**: if `ffmpeg` is missing from `PATH` or a stream drops, the tile shows `Reconnecting` or `Error` and retries in the background.
+- **Motion detection** per camera: compares consecutive grayscale frames. When the difference exceeds the threshold slider, the tile border turns red and a `MOTION` badge appears.
+- **Snapshots**: saves a timestamped PNG to `./snapshots/`.
+- **Recording**: writes a PNG frame sequence to `./recordings/<camera>_<timestamp>/` (works for every source type, no ffmpeg needed).
+- **Live status**: per-tile FPS counter and `Connected` / `Reconnecting` indicator.
+
+## Prerequisites
+
+- [Rust](https://rustup.rs/) toolchain (stable). SQLite is bundled through `rusqlite`, so no system SQLite install is needed.
+- Optional: [ffmpeg](https://ffmpeg.org/) on your `PATH`. You need it only for RTSP URLs and local video files. The Test Pattern source works without it.
+
+## Run
+
+```bash
+cargo run
+```
+
+For an optimized build:
+
+```bash
+cargo run --release
+```
+
+On first launch, create the Admin account. Then click **+ Add Camera**, pick **Test Pattern**, and click **Add Camera** to see a live simulated feed right away.
+
+RTSP example: `rtsp://user:password@192.168.1.50:554/stream1`
+
+## Project layout
+
+| File | Purpose |
+| -------------- | ------------------------------------------------------------- |
+| `src/main.rs` | Starts the Tokio runtime and the eframe window |
+| `src/auth.rs` | Argon2 hashing, verification, input rules, auto-lock constant |
+| `src/db.rs` | SQLite schema, users and roles, camera records |
+| `src/camera.rs` | Camera workers, ffmpeg reader, test pattern, motion helpers, snapshots and recording |
+| `src/ui.rs` | egui screens: setup, login, dashboard, tiles, dialogs |
+
+## Data written at runtime
+
+These paths are ignored by git:
+
+- `rustwatch.db` (plus `-wal` / `-shm` files): users and cameras
+- `snapshots/`: PNG snapshots
+- `recordings/`: recorded frame sequences
+
+## Git & GitHub Setup
+
+### 1. Open a terminal in the project folder
+
+```bash
+cd rustwatch
+```
+
+### 2. Set your git identity
+
+```bash
+git config --global user.name "Your Name"
+git config --global user.email "you@example.com"
+```
+
+Use `--global` for all repositories on this computer. Drop it to set the identity for this repository only.
+
+### 3. Initialize the repository and make the first commit
+
+```bash
+git init
+git branch -M main
+git add .
+git commit -m "Initial commit: RustWatch CCTV dashboard"
+```
+
+The `.gitignore` file keeps `/target`, `*.db`, `*.sqlite`, `/snapshots`, `/recordings` and `.env` out of git, so local databases, credentials and camera captures are never committed.
+
+### 4. Authenticate with GitHub
+
+Pick one method.
+
+**Option A: GitHub CLI (recommended)**
+
+```bash
+gh auth login
+```
+
+Choose `GitHub.com`, `HTTPS`, and `Login with a web browser` (or paste a token). Then check:
+
+```bash
+gh auth status
+```
+
+**Option B: Personal Access Token (PAT)**
+
+1. Open GitHub, then **Settings -> Developer settings -> Personal access tokens -> Tokens (classic)**.
+2. Click **Generate new token (classic)**, select the `repo` scope, and copy the token.
+3. Use the token as the password when git asks, or store it with git:
+
+```bash
+git config --global credential.helper manager
+```
+
+Never commit a token to the repository. Keep it out of `.env` files that get pushed.
+
+### 5. Create a GitHub repository
+
+With GitHub CLI:
+
+```bash
+gh repo create rustwatch --private --source=. --remote=origin
+```
+
+Use `--public` instead of `--private` if you want it public. This creates the repository and adds the `origin` remote.
+
+Without GitHub CLI: create an empty repository on github.com, then add the remote:
+
+```bash
+git remote add origin https://github.com/<your-username>/rustwatch.git
+```
+
+### 6. Push the code to `main`
+
+```bash
+git push -u origin main
+```
+
+Done. Open `https://github.com/<your-username>/rustwatch` to see the source.
+
+## License
+
+MIT. See [LICENSE](LICENSE).
