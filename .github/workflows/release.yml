@@ -1,0 +1,126 @@
+name: Build and Release
+
+# Builds the Windows exe and creates a GitHub release.
+#
+# Release version, in order of priority:
+#   1. The "version" input when you run this workflow by hand.
+#   2. The pushed tag name (v0.1.0 -> version 0.1.0).
+#   3. The version in Cargo.toml.
+#
+# The release tag is always "v<version>".
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Release version, for example 0.2.0. Leave empty to use Cargo.toml."
+        required: false
+        default: ""
+
+permissions:
+  contents: write
+
+jobs:
+  release-windows:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache cargo files
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: ${{ runner.os }}-cargo-release-${{ hashFiles('**/Cargo.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-cargo-release-
+
+      - name: Build release exe
+        run: cargo build --release --locked
+
+      - name: Work out release version
+        id: version
+        shell: bash
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+          version=""
+          if [ -n "${INPUT_VERSION}" ]; then
+            version="${INPUT_VERSION#v}"
+          elif [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+            version="${GITHUB_REF_NAME#v}"
+          else
+            version="$(grep -m1 '^version' Cargo.toml | sed -E 's/.*"([^"]+)".*/\1/')"
+          fi
+          if [ -z "$version" ]; then
+            echo "::error::Could not work out the release version"
+            exit 1
+          fi
+          echo "version=${version}" >> "$GITHUB_OUTPUT"
+          echo "tag=v${version}" >> "$GITHUB_OUTPUT"
+          echo "Release version: ${version}"
+
+      - name: Check tag matches Cargo.toml
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: bash
+        env:
+          TAG_VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          set -euo pipefail
+          manifest="$(grep -m1 '^version' Cargo.toml | sed -E 's/.*"([^"]+)".*/\1/')"
+          if [ "${manifest}" != "${TAG_VERSION}" ]; then
+            echo "::error::Tag ${GITHUB_REF_NAME} does not match the Cargo.toml version ${manifest}. Update Cargo.toml first."
+            exit 1
+          fi
+
+      - name: Download ffmpeg for Windows
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          Invoke-WebRequest -Uri "https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip" -OutFile "ffmpeg-download.zip"
+          Expand-Archive -Path "ffmpeg-download.zip" -DestinationPath "ffmpeg-download" -Force
+          $exe = Get-ChildItem -Path "ffmpeg-download" -Recurse -Filter "ffmpeg.exe" | Select-Object -First 1
+          if (-not $exe) { throw "ffmpeg.exe not found in the downloaded archive" }
+          New-Item -ItemType Directory -Force -Path "dist" | Out-Null
+          Copy-Item $exe.FullName "dist\ffmpeg.exe"
+          Copy-Item "target\release\rustwatch.exe" "dist\RustWatch.exe"
+          Get-ChildItem "dist" | Select-Object Name, Length
+
+      - name: Pack release zip (RustWatch.exe + ffmpeg.exe)
+        shell: pwsh
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          $zip = "RustWatch_$($env:VERSION)_windows_x64.zip"
+          Compress-Archive -Path "dist\*" -DestinationPath $zip -Force
+          Get-Item $zip | Select-Object Name, Length
+
+      - name: Create or update GitHub release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.version.outputs.version }}
+          TAG: ${{ steps.version.outputs.tag }}
+        run: |
+          set -euo pipefail
+          asset="RustWatch_${VERSION}_windows_x64.zip"
+          if gh release view "${TAG}" >/dev/null 2>&1; then
+            gh release upload "${TAG}" "${asset}" --clobber
+          elif [ "${GITHUB_REF_TYPE}" = "tag" ] || git ls-remote --exit-code --tags origin "refs/tags/${TAG}" >/dev/null 2>&1; then
+            gh release create "${TAG}" "${asset}" --title "RustWatch ${TAG}" --generate-notes
+          else
+            gh release create "${TAG}" "${asset}" --title "RustWatch ${TAG}" --target "${GITHUB_SHA}" --generate-notes
+          fi
+          echo "Release ${TAG} is ready."

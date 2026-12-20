@@ -7,11 +7,14 @@
 //! raw RGB24 frames to stdout. A built-in test pattern generator needs no
 //! camera and no ffmpeg.
 
+use crate::paths;
 use chrono::Local;
-use std::io::{BufReader, ErrorKind, Read};
+use std::io::{BufReader, Read, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::process::{Child, Command, Stdio};
+use std::sync::mpsc::{self, RecvTimeoutError};
+use std::thread;
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::sync::watch;
@@ -19,6 +22,25 @@ use tokio::sync::watch;
 pub const FRAME_W: usize = 640;
 pub const FRAME_H: usize = 360;
 pub const TARGET_FPS: u64 = 15;
+
+/// No decoded frame for this long after connecting: treat the stream as stalled.
+const RTSP_STALL: Duration = Duration::from_secs(4);
+const VIDEO_FILE_STALL: Duration = Duration::from_secs(8);
+/// No first frame for this long after start: stop ffmpeg and try again.
+const CONNECT_STALL: Duration = Duration::from_secs(15);
+
+/// True when a stream with no decoded frame for `idle` must be restarted.
+pub(crate) fn frame_stall(kind: CameraKind, connected: bool, idle: Duration) -> bool {
+    if !connected {
+        return idle >= CONNECT_STALL;
+    }
+    let limit = match kind {
+        CameraKind::Rtsp => RTSP_STALL,
+        CameraKind::VideoFile => VIDEO_FILE_STALL,
+        CameraKind::TestPattern => Duration::MAX,
+    };
+    idle >= limit
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CameraKind {
@@ -52,6 +74,61 @@ pub struct CameraSource {
     pub name: String,
     pub kind: CameraKind,
     pub source: String,
+}
+
+/// Container format for recorded video files.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RecordFormat {
+    Mkv,
+    Mp4,
+}
+
+impl RecordFormat {
+    pub fn ext(self) -> &'static str {
+        match self {
+            RecordFormat::Mkv => "mkv",
+            RecordFormat::Mp4 => "mp4",
+        }
+    }
+
+    fn from_u8(v: u8) -> Self {
+        match v {
+            1 => RecordFormat::Mp4,
+            _ => RecordFormat::Mkv,
+        }
+    }
+
+    /// Short pros shown in the UI help.
+    pub fn pros(self) -> [&'static str; 3] {
+        match self {
+            RecordFormat::Mkv => [
+                "Stays playable after a crash or power cut.",
+                "Free and open format, no license limits.",
+                "One file can hold almost any video codec.",
+            ],
+            RecordFormat::Mp4 => [
+                "Plays on almost every phone, TV and browser.",
+                "Good for sharing and sending files.",
+                "Same picture quality in a small file.",
+            ],
+        }
+    }
+
+    /// Short cons shown in the UI help.
+    pub fn cons(self) -> [&'static str; 3] {
+        match self {
+            RecordFormat::Mkv => [
+                "Some phones, TVs and editors cannot open it.",
+                "Apple QuickTime does not play it.",
+                "Needs a player such as VLC.",
+            ],
+            RecordFormat::Mp4 => [
+                "A crash or power cut can leave the file unplayable.",
+                "The index is written at the end of the recording.",
+                "More complex patent and license rules.",
+            ],
+        }
+    }
 }
 
 /// Connection state of one camera stream.
@@ -95,6 +172,7 @@ pub struct CameraStream {
     frames: watch::Receiver<Option<Arc<Frame>>>,
     status: watch::Receiver<StreamStatus>,
     recording: Arc<AtomicBool>,
+    record_format: Arc<AtomicU8>,
     stop: Arc<AtomicBool>,
 }
 
@@ -104,13 +182,23 @@ impl CameraStream {
         let (tx_frames, rx_frames) = watch::channel(None);
         let (tx_status, rx_status) = watch::channel(StreamStatus::Connecting);
         let recording = Arc::new(AtomicBool::new(false));
+        let record_format = Arc::new(AtomicU8::new(RecordFormat::Mkv as u8));
         let stop = Arc::new(AtomicBool::new(false));
 
         let worker_source = source.clone();
         let worker_recording = recording.clone();
+        let worker_format = record_format.clone();
         let worker_stop = stop.clone();
         rt.spawn(async move {
-            run_camera(worker_source, tx_frames, tx_status, worker_recording, worker_stop).await;
+            run_camera(
+                worker_source,
+                tx_frames,
+                tx_status,
+                worker_recording,
+                worker_format,
+                worker_stop,
+            )
+            .await;
         });
 
         Self {
@@ -118,6 +206,7 @@ impl CameraStream {
             frames: rx_frames,
             status: rx_status,
             recording,
+            record_format,
             stop,
         }
     }
@@ -138,6 +227,15 @@ impl CameraStream {
     pub fn set_recording(&self, on: bool) {
         self.recording.store(on, Ordering::Relaxed);
     }
+
+    pub fn set_record_format(&self, format: RecordFormat) {
+        self.record_format.store(format as u8, Ordering::Relaxed);
+    }
+
+    #[cfg(test)]
+    pub fn record_format(&self) -> RecordFormat {
+        RecordFormat::from_u8(self.record_format.load(Ordering::Relaxed))
+    }
 }
 
 impl Drop for CameraStream {
@@ -156,12 +254,15 @@ async fn run_camera(
     tx_frames: watch::Sender<Option<Arc<Frame>>>,
     tx_status: watch::Sender<StreamStatus>,
     recording: Arc<AtomicBool>,
+    record_format: Arc<AtomicU8>,
     stop: Arc<AtomicBool>,
 ) {
     match source.kind {
-        CameraKind::TestPattern => run_test_pattern(&source, tx_frames, tx_status, recording, stop).await,
+        CameraKind::TestPattern => {
+            run_test_pattern(&source, tx_frames, tx_status, recording, record_format, stop).await
+        }
         CameraKind::Rtsp | CameraKind::VideoFile => {
-            run_ffmpeg_loop(&source, tx_frames, tx_status, recording, stop).await
+            run_ffmpeg_loop(&source, tx_frames, tx_status, recording, record_format, stop).await
         }
     }
 }
@@ -171,6 +272,7 @@ async fn run_test_pattern(
     tx_frames: watch::Sender<Option<Arc<Frame>>>,
     tx_status: watch::Sender<StreamStatus>,
     recording: Arc<AtomicBool>,
+    record_format: Arc<AtomicU8>,
     stop: Arc<AtomicBool>,
 ) {
     tx_status.send_replace(StreamStatus::Connected);
@@ -188,7 +290,8 @@ async fn run_test_pattern(
         }
         let t = start.elapsed().as_secs_f32();
         let frame = Arc::new(generate_test_pattern(seq, t));
-        recorder.push(recording.load(Ordering::Relaxed), &source.name, &frame);
+        let format = RecordFormat::from_u8(record_format.load(Ordering::Relaxed));
+        recorder.push(recording.load(Ordering::Relaxed), &source.name, format, &frame);
         tx_frames.send_replace(Some(frame));
         seq += 1;
     }
@@ -199,8 +302,13 @@ async fn run_ffmpeg_loop(
     tx_frames: watch::Sender<Option<Arc<Frame>>>,
     tx_status: watch::Sender<StreamStatus>,
     recording: Arc<AtomicBool>,
+    record_format: Arc<AtomicU8>,
     stop: Arc<AtomicBool>,
 ) {
+    // RTSP: start with UDP (the RTSP default). If that gives no video, the
+    // next try uses TCP, and so on. A transport that delivered frames is kept
+    // for reconnects.
+    let mut rtsp_udp = true;
     loop {
         if stop.load(Ordering::Relaxed) {
             break;
@@ -212,20 +320,35 @@ async fn run_ffmpeg_loop(
         let tx_f = tx_frames.clone();
         let tx_s = tx_status.clone();
         let rec = recording.clone();
+        let fmt = record_format.clone();
         let st = stop.clone();
+        let udp = rtsp_udp;
+        let delivered = Arc::new(AtomicBool::new(false));
+        let delivered_worker = delivered.clone();
 
         // ffmpeg uses a blocking child process and blocking pipe reads.
-        let result = tokio::task::spawn_blocking(move || ffmpeg_reader(&src, &tx_f, &tx_s, &rec, &st)).await;
+        let result = tokio::task::spawn_blocking(move || {
+            ffmpeg_reader(&src, &tx_f, &tx_s, &rec, &fmt, &st, udp, &delivered_worker)
+        })
+        .await;
 
         if stop.load(Ordering::Relaxed) {
             break;
         }
+        if source.kind == CameraKind::Rtsp && !delivered.load(Ordering::Relaxed) {
+            rtsp_udp = !rtsp_udp;
+        }
 
-        let (status, delay_ms) = match result {
-            Ok(Ok(())) => (StreamStatus::Error("stream stopped".to_string()), 5000),
-            Ok(Err(msg)) if msg.starts_with("ffmpeg not found") => (StreamStatus::Error(msg), 5000),
-            Ok(Err(msg)) => (StreamStatus::Reconnecting(msg), 2000),
-            Err(e) => (StreamStatus::Reconnecting(format!("worker error: {e}")), 2000),
+        let (status, delay_ms) = match (source.kind, result) {
+            // A video file restarts from the top when it reaches the end.
+            (CameraKind::VideoFile, Ok(Ok(()))) => (StreamStatus::Connecting, 300),
+            (_, Ok(Ok(()))) => (StreamStatus::Error("stream stopped".to_string()), 1000),
+            (_, Ok(Err(msg))) if msg.starts_with("ffmpeg not found") => {
+                (StreamStatus::Error(msg), 5000)
+            }
+            // Retry at once when a stream stalls or drops.
+            (_, Ok(Err(msg))) => (StreamStatus::Reconnecting(msg), 300),
+            (_, Err(e)) => (StreamStatus::Reconnecting(format!("worker error: {e}")), 300),
         };
         tx_frames.send_replace(None);
         tx_status.send_replace(status);
@@ -239,18 +362,58 @@ async fn run_ffmpeg_loop(
     }
 }
 
+/// Find ffmpeg: first `ffmpeg.exe` (or `ffmpeg`) next to the program, then PATH.
+pub(crate) fn ffmpeg_program() -> std::ffi::OsString {
+    let dir = paths::program_dir();
+    let names: &[&str] = if cfg!(windows) { &["ffmpeg.exe"] } else { &["ffmpeg"] };
+    for name in names {
+        let path = dir.join(name);
+        if path.is_file() {
+            return path.into_os_string();
+        }
+    }
+    std::ffi::OsString::from("ffmpeg")
+}
+
+/// ffmpeg command that opens no console window on Windows.
+fn ffmpeg_command() -> Command {
+    let mut cmd = Command::new(ffmpeg_program());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    cmd
+}
+
 /// Read raw RGB frames from an ffmpeg child process. Runs on a blocking thread.
 fn ffmpeg_reader(
     source: &CameraSource,
     tx_frames: &watch::Sender<Option<Arc<Frame>>>,
     tx_status: &watch::Sender<StreamStatus>,
     recording: &Arc<AtomicBool>,
+    record_format: &Arc<AtomicU8>,
     stop: &Arc<AtomicBool>,
+    rtsp_udp: bool,
+    delivered: &Arc<AtomicBool>,
 ) -> Result<(), String> {
-    let mut cmd = Command::new("ffmpeg");
+    let mut cmd = ffmpeg_command();
     cmd.arg("-hide_banner").arg("-loglevel").arg("error");
-    if source.kind == CameraKind::Rtsp {
-        cmd.arg("-rtsp_transport").arg("tcp");
+    match source.kind {
+        CameraKind::Rtsp => {
+            // UDP is the RTSP default. Some cameras only send video over UDP,
+            // others only over TCP; the caller tries the other one on failure.
+            cmd.arg("-rtsp_transport")
+                .arg(if rtsp_udp { "udp" } else { "tcp" });
+            // Give up on a dead camera or a stalled connection instead of hanging.
+            cmd.arg("-timeout").arg("10000000");
+        }
+        CameraKind::VideoFile => {
+            // Play at native speed; without this ffmpeg decodes the file as fast as possible.
+            cmd.arg("-re");
+        }
+        CameraKind::TestPattern => {}
     }
     cmd.arg("-i")
         .arg(&source.source)
@@ -268,28 +431,107 @@ fn ffmpeg_reader(
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
 
-    let mut child = cmd
-        .spawn()
-        .map_err(|e| format!("ffmpeg not found on PATH ({e})"))?;
+    let mut child = cmd.spawn().map_err(|e| {
+        format!("ffmpeg not found (missing ffmpeg.exe next to RustWatch.exe or on PATH: {e})")
+    })?;
 
     let stdout = child.stdout.take().ok_or_else(|| "ffmpeg: no stdout pipe".to_string())?;
-    let mut stdout = BufReader::new(stdout);
+
+    // Drain stderr in its own thread. If nobody reads it, the pipe fills up
+    // and ffmpeg blocks on its own log output (common with RTSP errors).
+    let stderr_thread = child.stderr.take().map(|mut err| {
+        thread::spawn(move || {
+            let mut tail: Vec<u8> = Vec::new();
+            let mut chunk = [0u8; 4096];
+            loop {
+                match err.read(&mut chunk) {
+                    Ok(0) => break,
+                    Ok(n) => {
+                        tail.extend_from_slice(&chunk[..n]);
+                        if tail.len() > 16384 {
+                            let cut = tail.len() - 8192;
+                            tail.drain(..cut);
+                        }
+                    }
+                    Err(_) => break,
+                }
+            }
+            String::from_utf8_lossy(&tail).into_owned()
+        })
+    });
+
+    // Read stdout in a thread and pass chunks back, so this loop can check
+    // the stop flag and kill ffmpeg quickly when a stream stalls.
+    let (tx_chunk, rx_chunk) = mpsc::sync_channel::<Result<Vec<u8>, std::io::Error>>(8);
+    let reader = thread::spawn(move || {
+        let mut stdout = BufReader::new(stdout);
+        let mut chunk = vec![0u8; 64 * 1024];
+        loop {
+            match stdout.read(&mut chunk) {
+                Ok(0) => break,
+                Ok(n) => {
+                    if tx_chunk.send(Ok(chunk[..n].to_vec())).is_err() {
+                        break;
+                    }
+                }
+                Err(e) => {
+                    let _ = tx_chunk.send(Err(e));
+                    break;
+                }
+            }
+        }
+    });
 
     let frame_size = FRAME_W * FRAME_H * 3;
     let mut buf = vec![0u8; frame_size];
+    let mut filled = 0usize;
     let mut seq: u64 = 0;
     let mut connected = false;
     let mut recorder = Recorder::new();
+    let mut last_frame_at = Instant::now();
 
     let outcome: Result<(), String> = loop {
         if stop.load(Ordering::Relaxed) {
             break Ok(());
         }
-        match stdout.read_exact(&mut buf) {
-            Ok(()) => {
+        let chunk = match rx_chunk.recv_timeout(Duration::from_millis(50)) {
+            Ok(Ok(c)) => c,
+            Ok(Err(e)) => break Err(format!("read error: {e}")),
+            Err(RecvTimeoutError::Timeout) => {
+                // ffmpeg is alive but sends no frames: the stream has stalled.
+                // Stop ffmpeg and let the loop reconnect at once.
+                let idle = last_frame_at.elapsed();
+                if frame_stall(source.kind, connected, idle) {
+                    break Err(format!(
+                        "stream stalled: no video for {:.0}s",
+                        idle.as_secs_f32()
+                    ));
+                }
+                continue;
+            }
+            Err(RecvTimeoutError::Disconnected) => {
+                if source.kind == CameraKind::VideoFile && !stop.load(Ordering::Relaxed) {
+                    // Normal end of file: the loop restarts it from the top.
+                    break Ok(());
+                }
+                break Err("stream ended".to_string());
+            }
+        };
+
+        // Copy bytes into the frame buffer and send each full frame.
+        let mut pos = 0usize;
+        while pos < chunk.len() {
+            let take = (frame_size - filled).min(chunk.len() - pos);
+            buf[filled..filled + take].copy_from_slice(&chunk[pos..pos + take]);
+            filled += take;
+            pos += take;
+            if filled == frame_size {
+                filled = 0;
+                last_frame_at = Instant::now();
                 if !connected {
                     tx_status.send_replace(StreamStatus::Connected);
                     connected = true;
+                    delivered.store(true, Ordering::Relaxed);
                 }
                 let frame = Arc::new(Frame {
                     seq,
@@ -297,29 +539,27 @@ fn ffmpeg_reader(
                     height: FRAME_H,
                     rgb: buf.clone(),
                 });
-                recorder.push(recording.load(Ordering::Relaxed), &source.name, &frame);
+                let format = RecordFormat::from_u8(record_format.load(Ordering::Relaxed));
+                recorder.push(recording.load(Ordering::Relaxed), &source.name, format, &frame);
                 tx_frames.send_replace(Some(frame));
                 seq += 1;
-            }
-            Err(e) if e.kind() == ErrorKind::UnexpectedEof => {
-                break Err("stream ended".to_string());
-            }
-            Err(e) => {
-                break Err(format!("read error: {e}"));
             }
         }
     };
 
-    // Stop ffmpeg and collect the last error line, if any.
-    drop(stdout);
+    // Stop ffmpeg, then collect what it wrote to stderr.
+    drop(rx_chunk);
     let _ = child.kill();
-    let mut stderr_text = String::new();
-    if let Some(mut stderr) = child.stderr.take() {
-        let _ = stderr.read_to_string(&mut stderr_text);
-    }
     let _ = child.wait();
+    let _ = reader.join();
+    let stderr_text = stderr_thread
+        .and_then(|h| h.join().ok())
+        .unwrap_or_default();
 
     outcome.map_err(|msg| {
+        if msg.starts_with("stream stalled") {
+            return msg;
+        }
         let last_line = stderr_text
             .lines()
             .map(str::trim)
@@ -336,43 +576,112 @@ fn ffmpeg_reader(
 }
 
 // ---------------------------------------------------------------------------
-// Recording (PNG frame sequence, no ffmpeg needed)
+// Recording (one video file per recording, encoded by ffmpeg)
 // ---------------------------------------------------------------------------
 
 struct Recorder {
-    dir: Option<PathBuf>,
-    index: u32,
+    child: Option<Child>,
+    failed: bool,
 }
 
 impl Recorder {
     fn new() -> Self {
-        Self { dir: None, index: 0 }
+        Self {
+            child: None,
+            failed: false,
+        }
     }
 
-    /// Write every second frame to `./recordings/<camera>_<timestamp>/`.
-    fn push(&mut self, active: bool, camera_name: &str, frame: &Frame) {
+    /// Send frames to ffmpeg and write `./recordings/<camera>_<timestamp>.<ext>`.
+    /// The file starts when recording is switched on and is closed when it is
+    /// switched off.
+    fn push(&mut self, active: bool, camera_name: &str, format: RecordFormat, frame: &Frame) {
         if !active {
-            self.dir = None;
-            self.index = 0;
+            self.finish();
+            self.failed = false;
             return;
         }
-        if self.dir.is_none() {
-            let safe = sanitize_name(camera_name);
-            let stamp = Local::now().format("%Y%m%d_%H%M%S");
-            let dir = PathBuf::from("recordings").join(format!("{safe}_{stamp}"));
-            if std::fs::create_dir_all(&dir).is_err() {
+        if self.child.is_none() {
+            if self.failed {
                 return;
             }
-            self.dir = Some(dir);
-            self.index = 0;
-        }
-        if self.index % 2 == 0 {
-            if let Some(dir) = &self.dir {
-                let path = dir.join(format!("frame_{:05}.png", self.index / 2));
-                let _ = save_rgb_png(&path, frame);
+            if let Err(e) = self.start(camera_name, format) {
+                eprintln!("recording could not start: {e}");
+                self.failed = true;
+                return;
             }
         }
-        self.index += 1;
+        let wrote = match self.child.as_mut().and_then(|c| c.stdin.as_mut()) {
+            Some(stdin) => stdin.write_all(&frame.rgb).is_ok(),
+            None => false,
+        };
+        if !wrote {
+            // ffmpeg stopped (for example the disk is full). Close the file
+            // and wait until recording is toggled off and on again.
+            self.finish();
+            self.failed = true;
+        }
+    }
+
+    fn start(&mut self, camera_name: &str, format: RecordFormat) -> Result<(), String> {
+        let dir = paths::recordings_dir();
+        std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+        let safe = sanitize_name(camera_name);
+        let stamp = Local::now().format("%Y%m%d_%H%M%S_%3f");
+        let path = dir.join(format!("{safe}_{stamp}.{}", format.ext()));
+
+        let mut cmd = ffmpeg_command();
+        cmd.arg("-hide_banner")
+            .arg("-loglevel")
+            .arg("error")
+            .arg("-y")
+            .arg("-f")
+            .arg("rawvideo")
+            .arg("-pix_fmt")
+            .arg("rgb24")
+            .arg("-s")
+            .arg(format!("{}x{}", FRAME_W, FRAME_H))
+            .arg("-r")
+            .arg(TARGET_FPS.to_string())
+            .arg("-i")
+            .arg("pipe:0")
+            .arg("-an")
+            .arg("-c:v")
+            .arg("libx264")
+            .arg("-preset")
+            .arg("ultrafast")
+            .arg("-pix_fmt")
+            .arg("yuv420p")
+            .arg("-r")
+            .arg(TARGET_FPS.to_string());
+        if format == RecordFormat::Mp4 {
+            // Put the MP4 index at the start of the finished file.
+            cmd.arg("-movflags").arg("+faststart");
+        }
+        cmd.arg(&path)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+
+        let child = cmd.spawn().map_err(|e| {
+            format!("ffmpeg not found (missing ffmpeg.exe next to RustWatch.exe or on PATH: {e})")
+        })?;
+        self.child = Some(child);
+        Ok(())
+    }
+
+    /// Close the input pipe so ffmpeg writes the file index and exits.
+    fn finish(&mut self) {
+        if let Some(mut child) = self.child.take() {
+            drop(child.stdin.take());
+            let _ = child.wait();
+        }
+    }
+}
+
+impl Drop for Recorder {
+    fn drop(&mut self) {
+        self.finish();
     }
 }
 
@@ -400,11 +709,12 @@ fn save_rgb_png(path: &Path, frame: &Frame) -> Result<(), String> {
     .map_err(|e| e.to_string())
 }
 
-/// Save the frame as a timestamped PNG in `./snapshots/`.
+/// Save the frame as a timestamped PNG in the `snapshots/` folder of the data directory.
 pub fn save_snapshot(camera_name: &str, frame: &Frame) -> Result<PathBuf, String> {
-    std::fs::create_dir_all("snapshots").map_err(|e| format!("cannot create snapshots dir: {e}"))?;
+    let dir = paths::snapshots_dir();
+    std::fs::create_dir_all(&dir).map_err(|e| format!("cannot create snapshots dir: {e}"))?;
     let stamp = Local::now().format("%Y%m%d_%H%M%S_%3f");
-    let path = PathBuf::from("snapshots").join(format!("{}_{}.png", sanitize_name(camera_name), stamp));
+    let path = dir.join(format!("{}_{}.png", sanitize_name(camera_name), stamp));
     save_rgb_png(&path, frame)?;
     Ok(path)
 }

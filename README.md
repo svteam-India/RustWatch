@@ -12,26 +12,27 @@ A fast, lightweight desktop CCTV viewer and motion-recording dashboard built in 
   - Roles:
     | Role | Permissions |
     | ------------ | ------------------------------------------------------------ |
-    | **Admin** | Everything: add/remove cameras, view raw RTSP URLs, snapshots, recording |
+    | **Admin** | Everything: add/edit/delete cameras, view raw RTSP URLs, snapshots, recording |
     | **Operator** | View live feeds, take snapshots, toggle recording |
     | **Viewer** | View live feeds only |
   - **Auto-lock**: the session locks back to the login screen after 5 minutes of no input. You can also lock it manually.
 - **Multi-camera grid** with `1x1`, `2x2` and `3x3` layouts.
 - **Camera sources**:
   - **Test Pattern / Simulated Feed**: built in, no camera and no ffmpeg needed.
-  - **RTSP URL**: decoded by an `ffmpeg` child process.
+  - **RTSP URL**: decoded by an `ffmpeg` child process. The app tries UDP first (the RTSP default) and switches to TCP automatically if UDP gives no video, and back again.
   - **Local video file**: decoded by an `ffmpeg` child process.
 - **Non-blocking video pipeline**: each camera runs in a Tokio task and sends the newest frame over a `watch` channel. The UI only uploads new frames to a GPU texture, so it never blocks.
 - **Graceful fallback**: if `ffmpeg` is missing from `PATH` or a stream drops, the tile shows `Reconnecting` or `Error` and retries in the background.
 - **Motion detection** per camera: compares consecutive grayscale frames. When the difference exceeds the threshold slider, the tile border turns red and a `MOTION` badge appears.
 - **Snapshots**: saves a timestamped PNG to `./snapshots/`.
-- **Recording**: writes a PNG frame sequence to `./recordings/<camera>_<timestamp>/` (works for every source type, no ffmpeg needed).
+- **Recording**: writes one video file per recording to `./recordings/<camera>_<timestamp>.<ext>` with `ffmpeg` (H.264). Pick the file type in the top bar: **MKV** (default) or **MP4**. The `?` button shows the pros and cons of each type.
 - **Live status**: per-tile FPS counter and `Connected` / `Reconnecting` indicator.
 
 ## Prerequisites
 
 - [Rust](https://rustup.rs/) toolchain (stable). SQLite is bundled through `rusqlite`, so no system SQLite install is needed.
-- Optional: [ffmpeg](https://ffmpeg.org/) on your `PATH`. You need it only for RTSP URLs and local video files. The Test Pattern source works without it.
+- **Release zip**: `ffmpeg.exe` is included next to `RustWatch.exe`, so you do not install anything else. The app uses `ffmpeg.exe` from its own folder first and then `ffmpeg` from `PATH`.
+- **Run from source**: install [ffmpeg](https://ffmpeg.org/) on your `PATH`. You need it for RTSP URLs, local video files and recording. The Test Pattern source and snapshots work without it.
 
 ## Run
 
@@ -61,11 +62,38 @@ RTSP example: `rtsp://user:password@192.168.1.50:554/stream1`
 
 ## Data written at runtime
 
-These paths are ignored by git:
+The app writes its data in the folder that holds the program (for example the folder with `rustwatch.exe`), not in the folder you start it from:
 
 - `rustwatch.db` (plus `-wal` / `-shm` files): users and cameras
 - `snapshots/`: PNG snapshots
-- `recordings/`: recorded frame sequences
+- `recordings/`: MKV / MP4 recordings
+
+If that folder is read-only (for example `C:\Program Files\RustWatch`), the app uses the user data folder instead: `%APPDATA%\RustWatch` on Windows, `~/.local/share/RustWatch` on Linux. Set the environment variable `RUSTWATCH_DATA_DIR` to choose another folder.
+
+On the first start, if the data folder has no `rustwatch.db` but the current folder has one (from an older build run from source), the app copies that database to the data folder.
+
+In the source folder, these paths are ignored by git:
+
+- `rustwatch.db` (plus `-wal` / `-shm` files)
+- `snapshots/`
+- `recordings/`
+
+## Releases (GitHub Actions)
+
+The workflow `.github/workflows/release.yml` builds the app on `windows-latest`, downloads the official Windows `ffmpeg` build, and publishes `RustWatch_<version>_windows_x64.zip` (contains `RustWatch.exe` and `ffmpeg.exe`) in a GitHub release with the tag `v<version>`. You need one of these ways to start it:
+
+1. **Push a tag** that matches the version in `Cargo.toml` (for example `Cargo.toml` version `0.2.0` -> tag `v0.2.0`):
+
+   ```bash
+   git tag v0.2.0
+   git push origin v0.2.0
+   ```
+
+   If the tag does not match `Cargo.toml`, the workflow stops with an error.
+
+2. **Run the workflow by hand**: open **Actions -> Build and Release -> Run workflow**. Type the version in the `version` input (for example `0.2.0`), or leave it empty to use the version in `Cargo.toml`. The workflow creates the tag `v<version>` at the selected branch if it does not exist yet.
+
+If a release for that tag already exists, the workflow replaces the zip asset in that release.
 
 ## Git & GitHub Setup
 
@@ -146,6 +174,13 @@ git push -u origin main
 ```
 
 Done. Open `https://github.com/<your-username>/rustwatch` to see the source.
+
+## Community
+
+- [CONTRIBUTING.md](CONTRIBUTING.md): how to report bugs, set up a development machine and open a pull request.
+- [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md): the rules for all community spaces.
+- [SECURITY.md](SECURITY.md): how to report a security problem in private.
+- [ACCESSIBILITY.md](ACCESSIBILITY.md): what works today for keyboard and screen reader users, and known limits.
 
 ## License
 

@@ -8,11 +8,16 @@
 mod auth;
 mod camera;
 mod db;
+mod paths;
 mod ui;
 
 use eframe::egui;
 
 fn main() -> eframe::Result<()> {
+    // Keep data next to the exe. Copy an old database from the current folder
+    // to the data folder on first start.
+    paths::migrate_legacy();
+
     let rt = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
         .thread_name("rustwatch-worker")
@@ -21,10 +26,12 @@ fn main() -> eframe::Result<()> {
         .expect("failed to start Tokio runtime");
 
     let options = eframe::NativeOptions {
+        // Do not set an inner size here: on Windows, a start-up resize can undo
+        // the maximized state, so the window would open at 1280x800 instead.
         viewport: egui::ViewportBuilder::default()
             .with_title("RustWatch")
-            .with_inner_size([1280.0, 800.0])
-            .with_min_inner_size([900.0, 600.0]),
+            .with_min_inner_size([900.0, 600.0])
+            .with_maximized(true),
         ..Default::default()
     };
 

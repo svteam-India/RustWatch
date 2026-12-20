@@ -54,6 +54,13 @@ pub struct User {
 }
 
 #[derive(Debug, Clone)]
+pub struct UserRecord {
+    pub username: String,
+    pub role: Role,
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone)]
 pub struct CameraRecord {
     pub id: i64,
     pub name: String,
@@ -110,6 +117,30 @@ impl Database {
         })
     }
 
+    /// All users, oldest first, without password hashes.
+    pub fn users(&self) -> rusqlite::Result<Vec<UserRecord>> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT username, role, created_at FROM users ORDER BY id ASC")?;
+        let rows = stmt.query_map([], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+            ))
+        })?;
+        let mut out = Vec::new();
+        for row in rows {
+            let (username, role, created_at) = row?;
+            out.push(UserRecord {
+                username,
+                role: Role::from_str(&role).unwrap_or(Role::Viewer),
+                created_at,
+            });
+        }
+        Ok(out)
+    }
+
     /// Find a user by name and return the user plus the stored password hash.
     pub fn find_user(&self, username: &str) -> rusqlite::Result<Option<(User, String)>> {
         let row = self
@@ -147,6 +178,20 @@ impl Database {
             kind,
             source: source.to_string(),
         })
+    }
+
+    pub fn update_camera(
+        &self,
+        id: i64,
+        name: &str,
+        kind: CameraKind,
+        source: &str,
+    ) -> rusqlite::Result<()> {
+        self.conn.execute(
+            "UPDATE cameras SET name = ?1, kind = ?2, source = ?3 WHERE id = ?4",
+            params![name, kind.as_str(), source, id],
+        )?;
+        Ok(())
     }
 
     pub fn remove_camera(&self, id: i64) -> rusqlite::Result<()> {

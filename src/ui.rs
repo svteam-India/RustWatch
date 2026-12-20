@@ -8,8 +8,9 @@ use eframe::egui::{
 };
 
 use crate::auth;
-use crate::camera::{self, CameraKind, CameraSource, CameraStream, StreamStatus};
+use crate::camera::{self, CameraKind, CameraSource, CameraStream, RecordFormat, StreamStatus};
 use crate::db::{Database, Role, User};
+use crate::paths;
 
 const ACCENT: Color32 = Color32::from_rgb(76, 175, 255);
 const CARD_BG: Color32 = Color32::from_rgb(26, 29, 36);
@@ -43,7 +44,7 @@ impl GridLayout {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Screen {
     Setup,
     Login,
@@ -80,7 +81,7 @@ impl CameraView {
             fps_window: Instant::now(),
             fps: 0.0,
             motion_enabled: false,
-            threshold: 6.0,
+            threshold: 2.0,
             prev_gray: None,
             diff: 0.0,
             last_motion: None,
@@ -112,19 +113,36 @@ pub struct RustWatchApp {
     form_error: Option<String>,
     info_msg: Option<String>,
 
-    // Add camera dialog
+    // Add / edit camera dialog
     show_add: bool,
+    editing_camera: Option<i64>,
+    // Camera id that waits for the Delete confirmation
+    confirm_delete: Option<i64>,
+
+    // Recording file type + format help window
+    record_format: RecordFormat,
+    show_format_help: bool,
     add_name: String,
     add_kind: CameraKind,
     add_source: String,
     add_error: Option<String>,
+
+    // Ask the window manager once, after start-up, to fill the screen.
+    maximize_pending: bool,
+
+    // Users panel (Admin only)
+    show_users: bool,
+    new_user_name: String,
+    new_user_pass: String,
+    new_user_role: Role,
+    new_user_error: Option<String>,
 }
 
 impl RustWatchApp {
     pub fn new(cc: &eframe::CreationContext<'_>, rt: tokio::runtime::Runtime) -> Self {
         cc.egui_ctx.set_visuals(egui::Visuals::dark());
 
-        let db = Database::open("rustwatch.db").expect("could not open rustwatch.db");
+        let db = Database::open(paths::db_path()).expect("could not open rustwatch.db");
         let screen = match db.user_count() {
             Ok(0) => Screen::Setup,
             _ => Screen::Login,
@@ -144,10 +162,20 @@ impl RustWatchApp {
             form_error: None,
             info_msg: None,
             show_add: false,
+            editing_camera: None,
+            confirm_delete: None,
+            record_format: RecordFormat::Mkv,
+            show_format_help: false,
             add_name: String::new(),
             add_kind: CameraKind::TestPattern,
             add_source: String::new(),
             add_error: None,
+            maximize_pending: true,
+            show_users: false,
+            new_user_name: String::new(),
+            new_user_pass: String::new(),
+            new_user_role: Role::Viewer,
+            new_user_error: None,
         }
     }
 
@@ -171,6 +199,13 @@ impl RustWatchApp {
         self.form_error = None;
         self.info_msg = None;
         self.show_add = false;
+        self.editing_camera = None;
+        self.confirm_delete = None;
+        self.show_format_help = false;
+        self.show_users = false;
+        self.new_user_name.clear();
+        self.new_user_pass.clear();
+        self.new_user_error = None;
 
         match self.db.cameras() {
             Ok(list) => {
@@ -184,6 +219,7 @@ impl RustWatchApp {
                         },
                         self.rt.handle(),
                     );
+                    stream.set_record_format(self.record_format);
                     self.cameras.push(CameraView::new(stream));
                 }
             }
@@ -203,6 +239,13 @@ impl RustWatchApp {
         self.form_error = None;
         self.info_msg = msg;
         self.show_add = false;
+        self.editing_camera = None;
+        self.confirm_delete = None;
+        self.show_format_help = false;
+        self.show_users = false;
+        self.new_user_name.clear();
+        self.new_user_pass.clear();
+        self.new_user_error = None;
     }
 
     fn check_auto_lock(&mut self, ctx: &egui::Context) {
@@ -229,8 +272,10 @@ impl RustWatchApp {
 
     fn ui_setup(&mut self, ctx: &egui::Context) {
         let mut submit = false;
-        egui::CentralPanel::default().show(ctx, |ui| {
-            ui.with_layout(Layout::centered_and_justified(egui::Direction::TopDown), |ui| {
+        // A centered card that is only as tall as its content.
+        egui::Area::new(egui::Id::new("setup_card"))
+            .anchor(Align2::CENTER_CENTER, [0.0, 0.0])
+            .show(ctx, |ui| {
                 egui::Frame::new()
                     .fill(CARD_BG)
                     .stroke(Stroke::new(1.0_f32, CARD_BORDER))
@@ -274,7 +319,6 @@ impl RustWatchApp {
                         });
                     });
             });
-        });
 
         if submit {
             self.submit_setup();
@@ -317,8 +361,10 @@ impl RustWatchApp {
 
     fn ui_login(&mut self, ctx: &egui::Context) {
         let mut submit = false;
-        egui::CentralPanel::default().show(ctx, |ui| {
-            ui.with_layout(Layout::centered_and_justified(egui::Direction::TopDown), |ui| {
+        // A centered card that is only as tall as its content.
+        egui::Area::new(egui::Id::new("login_card"))
+            .anchor(Align2::CENTER_CENTER, [0.0, 0.0])
+            .show(ctx, |ui| {
                 egui::Frame::new()
                     .fill(CARD_BG)
                     .stroke(Stroke::new(1.0_f32, CARD_BORDER))
@@ -363,7 +409,6 @@ impl RustWatchApp {
                         });
                     });
             });
-        });
 
         if submit {
             self.submit_login();
@@ -408,6 +453,7 @@ impl RustWatchApp {
         let mut layout = self.layout;
         let mut lock = false;
         let mut open_add = false;
+        let mut open_users = false;
 
         egui::TopBottomPanel::top("top_bar").show(ctx, |ui| {
             ui.add_space(4.0);
@@ -417,9 +463,37 @@ impl RustWatchApp {
                 for l in [GridLayout::One, GridLayout::Two, GridLayout::Three] {
                     ui.selectable_value(&mut layout, l, l.label());
                 }
+                if role.can_operate() {
+                    ui.separator();
+                    ui.label(RichText::new("Record:").color(Color32::from_gray(170)));
+                    ui.selectable_value(&mut self.record_format, RecordFormat::Mkv, "MKV")
+                        .on_hover_text(format!(
+                            "MKV pros: {} Cons: {}",
+                            RecordFormat::Mkv.pros().join(" "),
+                            RecordFormat::Mkv.cons().join(" ")
+                        ));
+                    ui.selectable_value(&mut self.record_format, RecordFormat::Mp4, "MP4")
+                        .on_hover_text(format!(
+                            "MP4 pros: {} Cons: {}",
+                            RecordFormat::Mp4.pros().join(" "),
+                            RecordFormat::Mp4.cons().join(" ")
+                        ));
+                    if ui.button("?").on_hover_text("Compare MKV and MP4").clicked() {
+                        self.show_format_help = true;
+                    }
+                }
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     if ui.button("Lock Screen").clicked() {
                         lock = true;
+                    }
+                    if role.can_manage_cameras() {
+                        if ui.button("Users").clicked() {
+                            open_users = true;
+                            self.new_user_error = None;
+                        }
+                        if ui.button("+ Add Camera").clicked() {
+                            open_add = true;
+                        }
                     }
                     ui.separator();
                     ui.label(
@@ -427,21 +501,22 @@ impl RustWatchApp {
                             .strong()
                             .color(ACCENT),
                     );
-                    if role.can_manage_cameras() {
-                        ui.separator();
-                        if ui.button("+ Add Camera").clicked() {
-                            open_add = true;
-                        }
-                    }
                 });
             });
             ui.add_space(4.0);
         });
         self.layout = layout;
+        for view in &mut self.cameras {
+            view.stream.set_record_format(self.record_format);
+        }
 
         if open_add {
             self.show_add = true;
+            self.editing_camera = None;
             self.add_error = None;
+        }
+        if open_users && role.can_manage_cameras() {
+            self.show_users = true;
         }
 
         // Expire old notices.
@@ -498,6 +573,9 @@ impl RustWatchApp {
         });
 
         self.add_camera_window(ctx);
+        self.delete_confirm_window(ctx, role);
+        self.format_help_window(ctx);
+        self.users_window(ctx, role);
 
         // Keep frames, FPS counters, motion and the auto-lock timer moving.
         ctx.request_repaint_after(Duration::from_millis(16));
@@ -516,12 +594,22 @@ impl RustWatchApp {
         };
         let mut take_snapshot = false;
         let mut toggle_rec = false;
-        let mut remove = false;
+        let mut ask_delete = false;
+        let mut edit = false;
 
         // 1. Pull the newest frame from the channel and update FPS + motion.
         {
             let view = &mut self.cameras[idx];
-            let new_frame = match view.stream.latest_frame() {
+            let latest = view.stream.latest_frame();
+            if latest.is_none() {
+                // The stream is down: drop the last image so the tile does not
+                // show a frozen picture while it reconnects.
+                view.texture = None;
+                view.last_seq = None;
+                view.prev_gray = None;
+                view.diff = 0.0;
+            }
+            let new_frame = match latest {
                 Some(f) if view.last_seq != Some(f.seq) => Some(f),
                 _ => None,
             };
@@ -580,6 +668,9 @@ impl RustWatchApp {
             .corner_radius(CornerRadius::same(8))
             .inner_margin(8)
             .show(ui, |ui| {
+                // The grid row is a horizontal Ui, so force a vertical stack here.
+                // Without this, all tile content is placed on one line.
+                ui.vertical(|ui| {
                 ui.set_width(size.x - 20.0);
                 ui.set_min_height(size.y - 20.0);
 
@@ -677,11 +768,14 @@ impl RustWatchApp {
                     );
                 }
 
-                // --- Controls: Snapshot / Record / Remove ---
+                // --- Controls: Snapshot / Record on the left, Edit / Delete on the right ---
                 ui.add_space(6.0);
                 ui.horizontal(|ui| {
                     if role.can_operate() {
-                        if ui.button("Snapshot").clicked() {
+                        if ui
+                            .add_sized([92.0, 26.0], egui::Button::new("Snapshot"))
+                            .clicked()
+                        {
                             take_snapshot = true;
                         }
                         let rec_on = self.cameras[idx].stream.is_recording();
@@ -695,7 +789,10 @@ impl RustWatchApp {
                         } else {
                             Color32::from_rgb(44, 49, 60)
                         };
-                        if ui.add(egui::Button::new(label).fill(fill)).clicked() {
+                        if ui
+                            .add_sized([118.0, 26.0], egui::Button::new(label).fill(fill))
+                            .clicked()
+                        {
                             toggle_rec = true;
                         }
                     } else {
@@ -707,11 +804,21 @@ impl RustWatchApp {
                     }
                     if role.can_manage_cameras() {
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            ui.spacing_mut().item_spacing.x = 6.0;
                             if ui
-                                .button(RichText::new("Remove").color(MOTION_RED))
+                                .add_sized(
+                                    [78.0, 26.0],
+                                    egui::Button::new(RichText::new("Delete").color(MOTION_RED)),
+                                )
                                 .clicked()
                             {
-                                remove = true;
+                                ask_delete = true;
+                            }
+                            if ui
+                                .add_sized([78.0, 26.0], egui::Button::new("Edit"))
+                                .clicked()
+                            {
+                                edit = true;
                             }
                         });
                     }
@@ -744,6 +851,7 @@ impl RustWatchApp {
                         });
                     }
                 });
+                });
             });
 
         // 2. Handle actions after the tile closure ends.
@@ -763,22 +871,318 @@ impl RustWatchApp {
             self.cameras[idx].stream.set_recording(on);
             if on {
                 self.set_notice(format!(
-                    "Recording started for '{name}'. Frames go to ./recordings/."
+                    "Recording started for '{name}' (.{}). Video goes to {}.",
+                    self.record_format.ext(),
+                    paths::recordings_dir().display()
                 ));
             } else {
                 self.set_notice(format!("Recording stopped for '{name}'."));
             }
         }
-        if remove {
-            let cam = self.cameras.remove(idx);
+        if edit {
+            let src = &self.cameras[idx].stream.source;
+            self.editing_camera = Some(src.id);
+            self.add_name = src.name.clone();
+            self.add_kind = src.kind;
+            self.add_source = if src.kind == CameraKind::TestPattern {
+                String::new()
+            } else {
+                src.source.clone()
+            };
+            self.add_error = None;
+            self.show_add = true;
+        }
+        if ask_delete {
+            // Never delete on one click: open the confirmation dialog first.
+            let id = self.cameras[idx].stream.source.id;
+            self.confirm_delete = Some(id);
+        }
+    }
+
+    /// Delete a camera for real. Called only after the user confirms.
+    fn delete_camera(&mut self, id: i64) {
+        if let Some(pos) = self.cameras.iter().position(|v| v.stream.source.id == id) {
+            let cam = self.cameras.remove(pos);
             let name = cam.stream.source.name.clone();
-            let id = cam.stream.source.id;
             drop(cam);
             if let Err(e) = self.db.remove_camera(id) {
-                self.set_notice(format!("Could not remove camera from database: {e}"));
+                self.set_notice(format!("Could not delete camera from database: {e}"));
             } else {
-                self.set_notice(format!("Removed camera '{name}'."));
+                self.set_notice(format!("Deleted camera '{name}'."));
             }
+        }
+    }
+
+    /// Ask before a camera is deleted.
+    fn delete_confirm_window(&mut self, ctx: &egui::Context, role: Role) {
+        if !role.can_manage_cameras() {
+            self.confirm_delete = None;
+            return;
+        }
+        let Some(id) = self.confirm_delete else {
+            return;
+        };
+        let name = match self.cameras.iter().find(|v| v.stream.source.id == id) {
+            Some(v) => v.stream.source.name.clone(),
+            None => {
+                self.confirm_delete = None;
+                return;
+            }
+        };
+
+        let mut open = true;
+        let mut confirm = false;
+        let mut cancel = false;
+
+        egui::Window::new("Delete Camera")
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(false)
+            .anchor(Align2::CENTER_CENTER, [0.0, 0.0])
+            .show(ctx, |ui| {
+                ui.set_width(380.0);
+                ui.label(RichText::new(format!("Delete camera '{name}'?")).strong());
+                ui.add_space(4.0);
+                ui.label(
+                    "This removes the camera from the dashboard and from the local database. Its video stream stops.",
+                );
+                ui.add_space(14.0);
+                ui.horizontal(|ui| {
+                    let del = egui::Button::new(
+                        RichText::new("Confirm Delete").color(Color32::WHITE).strong(),
+                    )
+                    .fill(Color32::from_rgb(170, 48, 48));
+                    if ui.add_sized([140.0, 28.0], del).clicked() {
+                        confirm = true;
+                    }
+                    if ui.add_sized([90.0, 28.0], egui::Button::new("Cancel")).clicked() {
+                        cancel = true;
+                    }
+                });
+            });
+
+        if !open || cancel {
+            self.confirm_delete = None;
+        }
+        if confirm {
+            self.confirm_delete = None;
+            self.delete_camera(id);
+        }
+    }
+
+    /// Pros and cons of the two recording formats.
+    fn format_help_window(&mut self, ctx: &egui::Context) {
+        if !self.show_format_help {
+            return;
+        }
+        let mut open = true;
+        let mut pick: Option<RecordFormat> = None;
+        let mut close = false;
+
+        egui::Window::new("Recording Format: MKV vs MP4")
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(false)
+            .anchor(Align2::CENTER_CENTER, [0.0, 0.0])
+            .show(ctx, |ui| {
+                ui.set_width(580.0);
+                ui.label(
+                    RichText::new("Pick the file type for new recordings. The change applies to the next recording.")
+                        .small()
+                        .color(Color32::from_gray(165)),
+                );
+                ui.add_space(8.0);
+                ui.columns(2, |cols| {
+                    for (i, fmt) in [RecordFormat::Mkv, RecordFormat::Mp4].into_iter().enumerate() {
+                        let col = &mut cols[i];
+                        let title = if fmt == RecordFormat::Mkv { "MKV (default)" } else { "MP4" };
+                        col.label(RichText::new(title).strong().size(16.0));
+                        col.label(RichText::new("Pros").strong().color(OK_GREEN));
+                        for p in fmt.pros() {
+                            col.label(format!("+ {p}"));
+                        }
+                        col.add_space(6.0);
+                        col.label(RichText::new("Cons").strong().color(MOTION_RED));
+                        for c in fmt.cons() {
+                            col.label(format!("- {c}"));
+                        }
+                    }
+                });
+                ui.add_space(10.0);
+                ui.separator();
+                ui.add_space(6.0);
+                ui.horizontal(|ui| {
+                    if ui.add_sized([110.0, 28.0], egui::Button::new("Use MKV")).clicked() {
+                        pick = Some(RecordFormat::Mkv);
+                    }
+                    if ui.add_sized([110.0, 28.0], egui::Button::new("Use MP4")).clicked() {
+                        pick = Some(RecordFormat::Mp4);
+                    }
+                    if ui.add_sized([90.0, 28.0], egui::Button::new("Close")).clicked() {
+                        close = true;
+                    }
+                });
+            });
+
+        if close {
+            open = false;
+        }
+        if let Some(f) = pick {
+            self.record_format = f;
+            open = false;
+        }
+        if !open {
+            self.show_format_help = false;
+        }
+    }
+
+    // -----------------------------------------------------------------------
+    // Users panel (Admin only)
+    // -----------------------------------------------------------------------
+
+    fn users_window(&mut self, ctx: &egui::Context, role: Role) {
+        if !self.show_users || !role.can_manage_cameras() {
+            return;
+        }
+        let mut open = true;
+        let mut submit = false;
+        let mut close = false;
+
+        egui::Window::new("Users")
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(false)
+            .anchor(Align2::CENTER_CENTER, [0.0, 0.0])
+            .show(ctx, |ui| {
+                ui.set_width(420.0);
+
+                ui.label(RichText::new("Accounts").strong());
+                ui.add_space(4.0);
+                match self.db.users() {
+                    Ok(users) => {
+                        for u in &users {
+                            ui.horizontal(|ui| {
+                                ui.label(RichText::new(&u.username).strong());
+                                ui.label(RichText::new(format!("[{}]", u.role)).color(ACCENT));
+                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                    ui.label(
+                                        RichText::new(format!("created {}", u.created_at))
+                                            .small()
+                                            .color(Color32::from_gray(140)),
+                                    );
+                                });
+                            });
+                        }
+                    }
+                    Err(e) => {
+                        ui.colored_label(MOTION_RED, format!("Could not load users: {e}"));
+                    }
+                }
+
+                ui.add_space(10.0);
+                ui.separator();
+                ui.add_space(6.0);
+                ui.label(RichText::new("Add Operator or Viewer account").strong());
+                ui.add_space(4.0);
+
+                form_field(ui, "Username", &mut self.new_user_name, false);
+                ui.add_space(6.0);
+                form_field(ui, "Password", &mut self.new_user_pass, true);
+
+                ui.add_space(8.0);
+                ui.label("Role");
+                ui.horizontal(|ui| {
+                    ui.selectable_value(&mut self.new_user_role, Role::Operator, "Operator");
+                    ui.selectable_value(&mut self.new_user_role, Role::Viewer, "Viewer");
+                });
+                let role_note = match self.new_user_role {
+                    Role::Operator => "Can view, take snapshots and toggle recording.",
+                    Role::Viewer => "Can view the camera grid only.",
+                    Role::Admin => "",
+                };
+                ui.label(
+                    RichText::new(role_note)
+                        .small()
+                        .color(Color32::from_gray(150)),
+                );
+
+                if let Some(err) = &self.new_user_error {
+                    ui.add_space(8.0);
+                    ui.colored_label(MOTION_RED, err);
+                }
+
+                ui.add_space(12.0);
+                ui.horizontal(|ui| {
+                    let label = format!("Create {} Account", self.new_user_role);
+                    let button = egui::Button::new(RichText::new(label).strong())
+                        .fill(Color32::from_rgb(38, 96, 160));
+                    if ui.add(button).clicked() {
+                        submit = true;
+                    }
+                    if ui.button("Close").clicked() {
+                        close = true;
+                    }
+                });
+                if ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                    submit = true;
+                }
+            });
+
+        if close {
+            open = false;
+        }
+        if submit {
+            self.try_add_user();
+        }
+        if !open {
+            self.show_users = false;
+            self.new_user_error = None;
+        }
+    }
+
+    fn try_add_user(&mut self) {
+        let username = self.new_user_name.trim().to_string();
+        if let Err(e) = auth::validate_username(&username) {
+            self.new_user_error = Some(e);
+            return;
+        }
+        if let Err(e) = auth::validate_password(&self.new_user_pass) {
+            self.new_user_error = Some(e);
+            return;
+        }
+        let role = match self.new_user_role {
+            Role::Admin => {
+                self.new_user_error = Some("Only Operator and Viewer accounts can be created here.".to_string());
+                return;
+            }
+            r => r,
+        };
+        match self.db.find_user(&username) {
+            Ok(Some(_)) => {
+                self.new_user_error = Some(format!("Username '{username}' already exists."));
+                return;
+            }
+            Err(e) => {
+                self.new_user_error = Some(format!("Database error: {e}"));
+                return;
+            }
+            Ok(None) => {}
+        }
+        let hash = match auth::hash_password(&self.new_user_pass) {
+            Ok(h) => h,
+            Err(e) => {
+                self.new_user_error = Some(e);
+                return;
+            }
+        };
+        match self.db.create_user(&username, &hash, role) {
+            Ok(user) => {
+                self.new_user_name.clear();
+                self.new_user_pass.clear();
+                self.new_user_error = None;
+                self.set_notice(format!("Created {} account '{}'.", user.role, user.username));
+            }
+            Err(e) => self.new_user_error = Some(format!("Could not create user: {e}")),
         }
     }
 
@@ -793,8 +1197,9 @@ impl RustWatchApp {
         let mut open = true;
         let mut submit = false;
         let mut cancel = false;
+        let editing = self.editing_camera.is_some();
 
-        egui::Window::new("Add Camera")
+        egui::Window::new(if editing { "Edit Camera" } else { "Add Camera" })
             .open(&mut open)
             .collapsible(false)
             .resizable(false)
@@ -863,10 +1268,13 @@ impl RustWatchApp {
 
                 ui.add_space(12.0);
                 ui.horizontal(|ui| {
-                    if ui.button("Add Camera").clicked() {
+                    let label = if editing { "Save Changes" } else { "Add Camera" };
+                    let primary = egui::Button::new(RichText::new(label).strong())
+                        .fill(Color32::from_rgb(38, 96, 160));
+                    if ui.add_sized([130.0, 28.0], primary).clicked() {
                         submit = true;
                     }
-                    if ui.button("Cancel").clicked() {
+                    if ui.add_sized([90.0, 28.0], egui::Button::new("Cancel")).clicked() {
                         cancel = true;
                     }
                 });
@@ -881,6 +1289,7 @@ impl RustWatchApp {
         if !open {
             self.show_add = false;
             self.add_error = None;
+            self.editing_camera = None;
         }
     }
 
@@ -909,7 +1318,7 @@ impl RustWatchApp {
             self.add_error = Some("RTSP sources must start with rtsp:// or rtsps://".to_string());
             return;
         }
-        if self.add_kind == CameraKind::TestPattern && self.cameras.len() >= 16 {
+        if self.editing_camera.is_none() && self.cameras.len() >= 16 {
             self.add_error = Some("At most 16 cameras can be shown at once.".to_string());
             return;
         }
@@ -918,6 +1327,36 @@ impl RustWatchApp {
             CameraKind::TestPattern => format!("test-pattern://{}", name),
             CameraKind::Rtsp | CameraKind::VideoFile => source,
         };
+
+        // Edit an existing camera: save it and restart its stream.
+        if let Some(id) = self.editing_camera {
+            match self.db.update_camera(id, &name, self.add_kind, &stored) {
+                Ok(()) => {
+                    if let Some(pos) =
+                        self.cameras.iter().position(|v| v.stream.source.id == id)
+                    {
+                        let stream = CameraStream::spawn(
+                            CameraSource {
+                                id,
+                                name: name.clone(),
+                                kind: self.add_kind,
+                                source: stored.clone(),
+                            },
+                            self.rt.handle(),
+                        );
+                        self.cameras[pos] = CameraView::new(stream);
+                    }
+                    self.add_name.clear();
+                    self.add_source.clear();
+                    self.add_error = None;
+                    self.editing_camera = None;
+                    *open = false;
+                    self.set_notice(format!("Saved camera '{name}'."));
+                }
+                Err(e) => self.add_error = Some(format!("Database error: {e}")),
+            }
+            return;
+        }
 
         match self.db.add_camera(&name, self.add_kind, &stored) {
             Ok(rec) => {
@@ -930,6 +1369,7 @@ impl RustWatchApp {
                     },
                     self.rt.handle(),
                 );
+                stream.set_record_format(self.record_format);
                 self.cameras.push(CameraView::new(stream));
                 self.add_name.clear();
                 self.add_source.clear();
@@ -944,6 +1384,10 @@ impl RustWatchApp {
 
 impl eframe::App for RustWatchApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        if self.maximize_pending {
+            self.maximize_pending = false;
+            ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(true));
+        }
         match self.screen {
             Screen::Setup => self.ui_setup(ctx),
             Screen::Login => self.ui_login(ctx),
@@ -976,3 +1420,7 @@ fn fit_rect(outer: egui::Rect, aspect: f32) -> egui::Rect {
     }
     egui::Rect::from_center_size(outer.center(), Vec2::new(w, h))
 }
+
+#[cfg(test)]
+#[path = "selftest.rs"]
+mod selftest;
