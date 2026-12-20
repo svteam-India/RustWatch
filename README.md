@@ -1,8 +1,21 @@
 # RustWatch
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
+[![Latest release](https://img.shields.io/github/v/release/svteam-India/RustWatch?include_prereleases&label=release)](https://github.com/svteam-India/RustWatch/releases/latest)
+[![Build and Release](https://github.com/svteam-India/RustWatch/actions/workflows/release.yml/badge.svg)](https://github.com/svteam-India/RustWatch/actions/workflows/release.yml)
+[![Platform: Windows](https://img.shields.io/badge/platform-Windows-0078D6.svg)](#download-windows)
+[![Rust 2021](https://img.shields.io/badge/Rust-2021-orange.svg)](https://www.rust-lang.org/)
 
 A fast, lightweight desktop CCTV viewer and motion-recording dashboard built in pure Rust with egui, SQLite RBAC authentication, and multi-stream RTSP support.
+
+## Download (Windows)
+
+1. Open the [latest release](https://github.com/svteam-India/RustWatch/releases/latest).
+2. Download `RustWatch_<version>_windows_x64.zip`.
+3. Unzip the folder. It holds `RustWatch.exe` and `ffmpeg.exe`. Keep both files together.
+4. Run `RustWatch.exe`.
+
+The app keeps its database, snapshots and recordings in the same folder as `RustWatch.exe`. See [Data written at runtime](#data-written-at-runtime).
 
 ## Features
 

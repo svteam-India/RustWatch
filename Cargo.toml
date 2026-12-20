@@ -1,6 +1,6 @@
 [package]
 name = "rustwatch"
-version = "0.1.0"
+version = "0.1.0-BETA"
 edition = "2021"
 license = "MIT"
 description = "A fast, lightweight desktop CCTV viewer and motion-recording dashboard built in pure Rust with egui, SQLite RBAC authentication, and multi-stream RTSP support."
