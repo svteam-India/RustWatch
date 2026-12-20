@@ -13,7 +13,7 @@ Do not open a public issue for a security bug.
 1. Go to the **Security** tab of this repository on GitHub.
 2. Click **Report a vulnerability**. This opens a private advisory that only the maintainers can read.
 3. Include:
-   - The RustWatch version and your operating system (Windows or Linux, and the CPU type).
+   - The RustWatch version and your operating system (Windows, Linux or macOS, and the CPU type).
    - Steps to repeat the problem.
    - What an attacker can do, and what access they need.
    - A proof of concept, if you have one.
@@ -35,8 +35,8 @@ In scope:
 - The auto-lock timer after 5 minutes of no input.
 - Handling of RTSP URLs, video files and ffmpeg child processes.
 - File names used for snapshots and recordings, and the data folder location.
-- The release packages: the Windows zips, the Linux archive, the program files and the bundled `ffmpeg.exe` / `ffmpeg`.
-- The GitHub Actions release workflows and their permissions.
+- The release packages: the Windows zips, the Linux and macOS archives, the program files and the bundled `ffmpeg.exe` / `ffmpeg`.
+- The GitHub Actions release workflow and its permissions.
 
 Out of scope:
 
@@ -49,5 +49,5 @@ Out of scope:
 
 - The SQLite database (`rustwatch.db`) is not encrypted. User password hashes are stored with Argon2, but camera URLs, including RTSP user names and passwords, are stored as text. Keep the app folder, or the `%APPDATA%\RustWatch` folder, private to the users who need it.
 - RTSP credentials in the URL are shown in the Admin camera tile source line. Only Admin accounts can see them.
-- The app runs `ffmpeg.exe` (Windows) or `ffmpeg` (Linux) from its own folder first and then `ffmpeg` from `PATH`. Only put files you trust in the app folder and on `PATH`.
+- The app runs `ffmpeg.exe` (Windows) or `ffmpeg` (Linux, macOS) from its own folder first and then `ffmpeg` from `PATH`. Only put files you trust in the app folder and on `PATH`.
 - On a shared computer, lock the screen when you leave, or wait for the 5-minute auto-lock.
