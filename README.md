@@ -1,3 +1,6 @@
+<img width="600" height="200" alt="RUSTWATCH" src="https://github.com/user-attachments/assets/8593114d-1696-4611-b6f1-a90720a05a3e" />
+
+
 # RustWatch
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
