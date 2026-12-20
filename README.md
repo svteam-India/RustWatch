@@ -17,14 +17,14 @@ Open the [latest release](https://github.com/svteam-India/RustWatch/releases/lat
 
 **Windows x64**
 
-1. Download `RustWatch_<version>_windows_x64.zip`.
-2. Unzip the folder. It holds `RustWatch.exe`, `ffmpeg.exe` and `SHA256SUMS.txt`. Keep all files together.
+1. Download `RustWatch_<version>_windows_x64.zip` or `RustWatch_<version>_windows_x64_installer.exe`.
+2. For the zip: unzip the folder. It holds `RustWatch.exe`, `ffmpeg.exe` and `SHA256SUMS.txt`. Keep all files together. For the installer: run it. It installs the app and adds an uninstaller in Windows settings.
 3. Run `RustWatch.exe`.
 
 **Windows ARM64** (Windows on ARM computers)
 
-1. Download `RustWatch_<version>_windows_arm64.zip`.
-2. Unzip the folder. It holds `RustWatch.exe`, `ffmpeg.exe` and `SHA256SUMS.txt`. Keep all files together.
+1. Download `RustWatch_<version>_windows_arm64.zip` or `RustWatch_<version>_windows_arm64_installer.exe`.
+2. For the zip: unzip the folder. It holds `RustWatch.exe`, `ffmpeg.exe` and `SHA256SUMS.txt`. Keep all files together. For the installer: run it. It installs the app and adds an uninstaller in Windows settings.
 3. Run `RustWatch.exe`.
 
 **Linux x64**
@@ -127,8 +127,8 @@ The single workflow `.github/workflows/release.yml` has one job for each platfor
 
 | Job | Runs on | File in the release |
 | --- | --- | --- |
-| `windows-x64` | `windows-latest` | `RustWatch_<version>_windows_x64.zip` (`RustWatch.exe` + `ffmpeg.exe` + `SHA256SUMS.txt`) |
-| `windows-arm64` | `windows-latest` | `RustWatch_<version>_windows_arm64.zip` (`RustWatch.exe` + `ffmpeg.exe` + `SHA256SUMS.txt`) |
+| `windows-x64` | `windows-latest` | `RustWatch_<version>_windows_x64.zip` and `RustWatch_<version>_windows_x64_installer.exe` (`RustWatch.exe` + `ffmpeg.exe` + `SHA256SUMS.txt`) |
+| `windows-arm64` | `windows-latest` | `RustWatch_<version>_windows_arm64.zip` and `RustWatch_<version>_windows_arm64_installer.exe` (`RustWatch.exe` + `ffmpeg.exe` + `SHA256SUMS.txt`) |
 | `linux-x64` | `ubuntu-latest` | `RustWatch_<version>_linux_x64.tar.gz` (`RustWatch` + `ffmpeg` + `SHA256SUMS.txt`) |
 | `macos-arm64` | `macos-latest` | `RustWatch_<version>_macos_arm64.tar.gz` (`RustWatch` + `ffmpeg` + `SHA256SUMS.txt`) |
 
