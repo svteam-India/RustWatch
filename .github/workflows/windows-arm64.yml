@@ -1,0 +1,139 @@
+name: Release Windows ARM64
+
+# Builds the ARM64 Windows exe and adds it to the GitHub release.
+#
+# Release version, in order of priority:
+#   1. The "version" input when you run this workflow by hand.
+#   2. The pushed tag name (v0.1.0 -> version 0.1.0).
+#   3. The version in Cargo.toml.
+#
+# The release tag is always "v<version>".
+# This workflow, release-windows-x86_x64.yml and release-linux-x64.yml all
+# upload their file to the same release. The first one creates the release,
+# the others add their file to it. A version with a suffix such as 0.1.0-BETA
+# is marked as a pre-release.
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Release version, for example 0.2.0. Leave empty to use Cargo.toml."
+        required: false
+        default: ""
+
+permissions:
+  contents: write
+
+jobs:
+  release-windows-arm64:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+
+      - name: Install Rust toolchain with ARM64 target
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-pc-windows-msvc
+
+      - name: Cache cargo files
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: ${{ runner.os }}-cargo-release-arm64-${{ hashFiles('**/Cargo.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-cargo-release-arm64-
+
+      - name: Build release exe (ARM64)
+        run: cargo build --release --locked --target aarch64-pc-windows-msvc
+
+      - name: Work out release version
+        id: version
+        shell: bash
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+          version=""
+          if [ -n "${INPUT_VERSION}" ]; then
+            version="${INPUT_VERSION#v}"
+          elif [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+            version="${GITHUB_REF_NAME#v}"
+          else
+            version="$(grep -m1 '^version' Cargo.toml | sed -E 's/.*"([^"]+)".*/\1/')"
+          fi
+          if [ -z "$version" ]; then
+            echo "::error::Could not work out the release version"
+            exit 1
+          fi
+          echo "version=${version}" >> "$GITHUB_OUTPUT"
+          echo "tag=v${version}" >> "$GITHUB_OUTPUT"
+          echo "Release version: ${version}"
+
+      - name: Check tag matches Cargo.toml
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: bash
+        env:
+          TAG_VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          set -euo pipefail
+          manifest="$(grep -m1 '^version' Cargo.toml | sed -E 's/.*"([^"]+)".*/\1/')"
+          if [ "${manifest}" != "${TAG_VERSION}" ]; then
+            echo "::error::Tag ${GITHUB_REF_NAME} does not match the Cargo.toml version ${manifest}. Update Cargo.toml first."
+            exit 1
+          fi
+
+      - name: Download ffmpeg for Windows ARM64
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          Invoke-WebRequest -Uri "https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-winarm64-gpl.zip" -OutFile "ffmpeg-download.zip"
+          Expand-Archive -Path "ffmpeg-download.zip" -DestinationPath "ffmpeg-download" -Force
+          $exe = Get-ChildItem -Path "ffmpeg-download" -Recurse -Filter "ffmpeg.exe" | Select-Object -First 1
+          if (-not $exe) { throw "ffmpeg.exe not found in the downloaded archive" }
+          New-Item -ItemType Directory -Force -Path "dist" | Out-Null
+          Copy-Item $exe.FullName "dist\ffmpeg.exe"
+          Copy-Item "target\aarch64-pc-windows-msvc\release\rustwatch.exe" "dist\RustWatch.exe"
+          Get-ChildItem "dist" | Select-Object Name, Length
+
+      - name: Pack release zip (RustWatch.exe + ffmpeg.exe)
+        shell: pwsh
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          $zip = "RustWatch_$($env:VERSION)_windows_arm64.zip"
+          Compress-Archive -Path "dist\*" -DestinationPath $zip -Force
+          Get-Item $zip | Select-Object Name, Length
+
+      - name: Add file to GitHub release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.version.outputs.version }}
+          TAG: ${{ steps.version.outputs.tag }}
+        run: |
+          set -euo pipefail
+          asset="RustWatch_${VERSION}_windows_arm64.zip"
+          pre_flag=""
+          case "${VERSION}" in *-*) pre_flag="--prerelease" ;; esac
+          if gh release view "${TAG}" >/dev/null 2>&1; then
+            gh release upload "${TAG}" "${asset}" --clobber
+          elif [ "${GITHUB_REF_TYPE}" = "tag" ] || git ls-remote --exit-code --tags origin "refs/tags/${TAG}" >/dev/null 2>&1; then
+            gh release create "${TAG}" "${asset}" --title "RustWatch ${TAG}" --generate-notes ${pre_flag} \
+              || { sleep 15; gh release upload "${TAG}" "${asset}" --clobber; }
+          else
+            gh release create "${TAG}" "${asset}" --title "RustWatch ${TAG}" --target "${GITHUB_SHA}" --generate-notes ${pre_flag} \
+              || { sleep 15; gh release upload "${TAG}" "${asset}" --clobber; }
+          fi
+          if [ -n "${pre_flag}" ]; then
+            gh release edit "${TAG}" --prerelease
+          fi
+          echo "Release ${TAG} has ${asset}."

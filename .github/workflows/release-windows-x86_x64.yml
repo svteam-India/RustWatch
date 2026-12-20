@@ -1,6 +1,6 @@
-name: Build and Release
+name: Release Windows x64
 
-# Builds the Windows exe and creates a GitHub release.
+# Builds the 64-bit Windows exe and adds it to the GitHub release.
 #
 # Release version, in order of priority:
 #   1. The "version" input when you run this workflow by hand.
@@ -8,6 +8,10 @@ name: Build and Release
 #   3. The version in Cargo.toml.
 #
 # The release tag is always "v<version>".
+# This workflow, windows-arm64.yml and release-linux-x64.yml all upload their
+# file to the same release. The first one creates the release, the others add
+# their file to it. A version with a suffix such as 0.1.0-BETA is marked as a
+# pre-release.
 
 on:
   push:
@@ -24,7 +28,7 @@ permissions:
   contents: write
 
 jobs:
-  release-windows:
+  release-windows-x64:
     runs-on: windows-latest
     timeout-minutes: 30
     steps:
@@ -41,9 +45,9 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
             target
-          key: ${{ runner.os }}-cargo-release-${{ hashFiles('**/Cargo.lock') }}
+          key: ${{ runner.os }}-cargo-release-x64-${{ hashFiles('**/Cargo.lock') }}
           restore-keys: |
-            ${{ runner.os }}-cargo-release-
+            ${{ runner.os }}-cargo-release-x64-
 
       - name: Build release exe
         run: cargo build --release --locked
@@ -84,7 +88,7 @@ jobs:
             exit 1
           fi
 
-      - name: Download ffmpeg for Windows
+      - name: Download ffmpeg for Windows x64
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
@@ -107,7 +111,7 @@ jobs:
           Compress-Archive -Path "dist\*" -DestinationPath $zip -Force
           Get-Item $zip | Select-Object Name, Length
 
-      - name: Create or update GitHub release
+      - name: Add file to GitHub release
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
@@ -116,11 +120,18 @@ jobs:
         run: |
           set -euo pipefail
           asset="RustWatch_${VERSION}_windows_x64.zip"
+          pre_flag=""
+          case "${VERSION}" in *-*) pre_flag="--prerelease" ;; esac
           if gh release view "${TAG}" >/dev/null 2>&1; then
             gh release upload "${TAG}" "${asset}" --clobber
           elif [ "${GITHUB_REF_TYPE}" = "tag" ] || git ls-remote --exit-code --tags origin "refs/tags/${TAG}" >/dev/null 2>&1; then
-            gh release create "${TAG}" "${asset}" --title "RustWatch ${TAG}" --generate-notes
+            gh release create "${TAG}" "${asset}" --title "RustWatch ${TAG}" --generate-notes ${pre_flag} \
+              || { sleep 15; gh release upload "${TAG}" "${asset}" --clobber; }
           else
-            gh release create "${TAG}" "${asset}" --title "RustWatch ${TAG}" --target "${GITHUB_SHA}" --generate-notes
+            gh release create "${TAG}" "${asset}" --title "RustWatch ${TAG}" --target "${GITHUB_SHA}" --generate-notes ${pre_flag} \
+              || { sleep 15; gh release upload "${TAG}" "${asset}" --clobber; }
           fi
-          echo "Release ${TAG} is ready."
+          if [ -n "${pre_flag}" ]; then
+            gh release edit "${TAG}" --prerelease
+          fi
+          echo "Release ${TAG} has ${asset}."

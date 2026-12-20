@@ -2,20 +2,39 @@
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 [![Latest release](https://img.shields.io/github/v/release/svteam-India/RustWatch?include_prereleases&label=release)](https://github.com/svteam-India/RustWatch/releases/latest)
-[![Build and Release](https://github.com/svteam-India/RustWatch/actions/workflows/release.yml/badge.svg)](https://github.com/svteam-India/RustWatch/actions/workflows/release.yml)
-[![Platform: Windows](https://img.shields.io/badge/platform-Windows-0078D6.svg)](#download-windows)
+[![Release Windows x64](https://github.com/svteam-India/RustWatch/actions/workflows/release-windows-x86_x64.yml/badge.svg)](https://github.com/svteam-India/RustWatch/actions/workflows/release-windows-x86_x64.yml)
+[![Release Windows ARM64](https://github.com/svteam-India/RustWatch/actions/workflows/windows-arm64.yml/badge.svg)](https://github.com/svteam-India/RustWatch/actions/workflows/windows-arm64.yml)
+[![Release Linux x64](https://github.com/svteam-India/RustWatch/actions/workflows/release-linux-x64.yml/badge.svg)](https://github.com/svteam-India/RustWatch/actions/workflows/release-linux-x64.yml)
+[![Platform: Windows x64, Windows ARM64, Linux x64](https://img.shields.io/badge/platform-Windows%20x64%20%7C%20Windows%20ARM64%20%7C%20Linux%20x64-0078D6.svg)](#download)
 [![Rust 2021](https://img.shields.io/badge/Rust-2021-orange.svg)](https://www.rust-lang.org/)
 
 A fast, lightweight desktop CCTV viewer and motion-recording dashboard built in pure Rust with egui, SQLite RBAC authentication, and multi-stream RTSP support.
 
-## Download (Windows)
+## Download
 
-1. Open the [latest release](https://github.com/svteam-India/RustWatch/releases/latest).
-2. Download `RustWatch_<version>_windows_x64.zip`.
-3. Unzip the folder. It holds `RustWatch.exe` and `ffmpeg.exe`. Keep both files together.
-4. Run `RustWatch.exe`.
+Open the [latest release](https://github.com/svteam-India/RustWatch/releases/latest). All packages for a version are in the same release.
 
-The app keeps its database, snapshots and recordings in the same folder as `RustWatch.exe`. See [Data written at runtime](#data-written-at-runtime).
+**Windows x64**
+
+1. Download `RustWatch_<version>_windows_x64.zip`.
+2. Unzip the folder. It holds `RustWatch.exe` and `ffmpeg.exe`. Keep both files together.
+3. Run `RustWatch.exe`.
+
+**Windows ARM64** (Windows on ARM computers)
+
+1. Download `RustWatch_<version>_windows_arm64.zip`.
+2. Unzip the folder. It holds `RustWatch.exe` and `ffmpeg.exe`. Keep both files together.
+3. Run `RustWatch.exe`.
+
+**Linux x64**
+
+1. Download `RustWatch_<version>_linux_x64.tar.gz`.
+2. Extract it. It holds the program `RustWatch`, `ffmpeg`, `README.md` and `LICENSE`.
+3. Start it: `./RustWatch`
+
+On Windows the app keeps its database, snapshots and recordings in the same folder as `RustWatch.exe`. On Linux it uses the program folder, or `~/.local/share/RustWatch` if that folder is read-only. See [Data written at runtime](#data-written-at-runtime).
+
+A version with a suffix such as `0.1.0-BETA` is a pre-release. GitHub does not show it on the main releases page; open [All releases](https://github.com/svteam-India/RustWatch/releases) to find it.
 
 ## Features
 
@@ -44,7 +63,7 @@ The app keeps its database, snapshots and recordings in the same folder as `Rust
 ## Prerequisites
 
 - [Rust](https://rustup.rs/) toolchain (stable). SQLite is bundled through `rusqlite`, so no system SQLite install is needed.
-- **Release zip**: `ffmpeg.exe` is included next to `RustWatch.exe`, so you do not install anything else. The app uses `ffmpeg.exe` from its own folder first and then `ffmpeg` from `PATH`.
+- **Release package**: `ffmpeg.exe` (Windows) or `ffmpeg` (Linux) is included next to the RustWatch program, so you do not install anything else. The app uses ffmpeg from its own folder first and then `ffmpeg` from `PATH`.
 - **Run from source**: install [ffmpeg](https://ffmpeg.org/) on your `PATH`. You need it for RTSP URLs, local video files and recording. The Test Pattern source and snapshots work without it.
 
 ## Run
@@ -93,7 +112,15 @@ In the source folder, these paths are ignored by git:
 
 ## Releases (GitHub Actions)
 
-The workflow `.github/workflows/release.yml` builds the app on `windows-latest`, downloads the official Windows `ffmpeg` build, and publishes `RustWatch_<version>_windows_x64.zip` (contains `RustWatch.exe` and `ffmpeg.exe`) in a GitHub release with the tag `v<version>`. You need one of these ways to start it:
+There is one release workflow for each platform:
+
+| Workflow | Builds | File in the release |
+| --- | --- | --- |
+| `.github/workflows/release-windows-x86_x64.yml` | Windows x64 on `windows-latest` | `RustWatch_<version>_windows_x64.zip` (`RustWatch.exe` + `ffmpeg.exe`) |
+| `.github/workflows/windows-arm64.yml` | Windows ARM64 on `windows-latest` | `RustWatch_<version>_windows_arm64.zip` (`RustWatch.exe` + `ffmpeg.exe`) |
+| `.github/workflows/release-linux-x64.yml` | Linux x64 on `ubuntu-latest` | `RustWatch_<version>_linux_x64.tar.gz` (`RustWatch` + `ffmpeg`) |
+
+All three workflows add their file to the **same GitHub release** with the tag `v<version>`. You can run one platform alone or all three:
 
 1. **Push a tag** that matches the version in `Cargo.toml` (for example `Cargo.toml` version `0.2.0` -> tag `v0.2.0`):
 
@@ -102,11 +129,11 @@ The workflow `.github/workflows/release.yml` builds the app on `windows-latest`,
    git push origin v0.2.0
    ```
 
-   If the tag does not match `Cargo.toml`, the workflow stops with an error.
+   All three workflows start. If the tag does not match `Cargo.toml`, each workflow stops with an error.
 
-2. **Run the workflow by hand**: open **Actions -> Build and Release -> Run workflow**. Type the version in the `version` input (for example `0.2.0`), or leave it empty to use the version in `Cargo.toml`. The workflow creates the tag `v<version>` at the selected branch if it does not exist yet.
+2. **Run a workflow by hand**: open **Actions**, pick the platform workflow (**Release Windows x64**, **Release Windows ARM64** or **Release Linux x64**), then click **Run workflow**. Type the version in the `version` input (for example `0.2.0`), or leave it empty to use the version in `Cargo.toml`. The workflow creates the tag `v<version>` at the selected branch if it does not exist yet.
 
-If a release for that tag already exists, the workflow replaces the zip asset in that release.
+The first workflow that runs creates the release. The others find it and add their file. If a release already has that file, the workflow replaces it. A version with a suffix such as `0.1.0-BETA` is marked as a pre-release.
 
 ## Git & GitHub Setup
 

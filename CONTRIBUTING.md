@@ -24,7 +24,7 @@ You need:
 
 - Rust stable from [rustup.rs](https://rustup.rs/).
 - `ffmpeg` on `PATH` for RTSP URLs, video files and recording. The Test Pattern source and snapshots work without it.
-- Windows for the release build. The code also compiles on Linux and macOS.
+- For release builds: Windows for the Windows packages and Linux (Ubuntu) for the Linux package. The release workflows run on GitHub Actions.
 
 Commands:
 
@@ -55,7 +55,9 @@ RUSTWATCH_RTSP_TEST_URL=rtsp://127.0.0.1:8554/test cargo test selftest_live_rtsp
 | `src/paths.rs` | Data folder (next to the exe), database, snapshots, recordings, legacy database copy |
 | `src/ui.rs` | Screens, camera tiles, dialogs, keyboard and layout |
 | `src/selftest.rs` | Headless tests that drive the real UI functions |
-| `.github/workflows/release.yml` | Builds the Windows zip with `ffmpeg.exe` and publishes a release |
+| `.github/workflows/release-windows-x86_x64.yml` | Builds the Windows x64 zip with `ffmpeg.exe` and adds it to the release |
+| `.github/workflows/windows-arm64.yml` | Builds the Windows ARM64 zip with `ffmpeg.exe` and adds it to the release |
+| `.github/workflows/release-linux-x64.yml` | Builds the Linux x64 archive with `ffmpeg` and adds it to the release |
 
 Runtime files (`rustwatch.db`, `snapshots/`, `recordings/`) are ignored by git. Never commit them, camera passwords, or tokens.
 
@@ -88,7 +90,7 @@ Fix RTSP stream stall on cameras that drop frames
 
 ## Releases
 
-Maintainers publish releases with the GitHub Actions workflow **Build and Release**. Push a tag `v<version>` that matches `Cargo.toml`, or run the workflow by hand and type a version. The workflow builds `RustWatch.exe`, adds the official Windows `ffmpeg.exe`, packs `RustWatch_<version>_windows_x64.zip` and creates the GitHub release.
+Maintainers publish releases with three GitHub Actions workflows: **Release Windows x64**, **Release Windows ARM64** and **Release Linux x64**. Push a tag `v<version>` that matches `Cargo.toml` to start all three, or run one workflow by hand and type a version. Each workflow builds the program, adds `ffmpeg`, packs its file (`RustWatch_<version>_windows_x64.zip`, `RustWatch_<version>_windows_arm64.zip` or `RustWatch_<version>_linux_x64.tar.gz`) and adds it to the same GitHub release. A version with a suffix such as `0.1.0-BETA` is marked as a pre-release.
 
 ## License
 
