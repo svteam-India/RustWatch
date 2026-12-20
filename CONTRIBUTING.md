@@ -52,6 +52,7 @@ RUSTWATCH_RTSP_TEST_URL=rtsp://127.0.0.1:8554/test cargo test selftest_live_rtsp
 | `src/auth.rs` | Argon2 hashing, password rules, auto-lock constant |
 | `src/db.rs` | SQLite schema, users, roles, camera records |
 | `src/camera.rs` | Camera workers, ffmpeg reader, recording, snapshots, motion helpers |
+| `src/integrity.rs` | SHA-256 hash of the program files and the `SHA256SUMS.txt` tamper check |
 | `src/paths.rs` | Data folder (next to the exe), database, snapshots, recordings, legacy database copy |
 | `src/ui.rs` | Screens, camera tiles, dialogs, keyboard and layout |
 | `src/selftest.rs` | Headless tests that drive the real UI functions |

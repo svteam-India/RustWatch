@@ -115,6 +115,10 @@ jobs:
           New-Item -ItemType Directory -Force -Path "dist" | Out-Null
           Copy-Item $exe.FullName "dist\ffmpeg.exe"
           Copy-Item "target\release\rustwatch.exe" "dist\RustWatch.exe"
+          $lines = Get-ChildItem "dist" -File | Sort-Object Name | ForEach-Object {
+            "{0}  {1}" -f (Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLower(), $_.Name
+          }
+          Set-Content -Path "dist\SHA256SUMS.txt" -Value $lines -Encoding ascii
           Get-ChildItem "dist" | Select-Object Name, Length
 
       - name: Pack release zip (RustWatch.exe + ffmpeg.exe)
@@ -192,6 +196,10 @@ jobs:
           New-Item -ItemType Directory -Force -Path "dist" | Out-Null
           Copy-Item $exe.FullName "dist\ffmpeg.exe"
           Copy-Item "target\aarch64-pc-windows-msvc\release\rustwatch.exe" "dist\RustWatch.exe"
+          $lines = Get-ChildItem "dist" -File | Sort-Object Name | ForEach-Object {
+            "{0}  {1}" -f (Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLower(), $_.Name
+          }
+          Set-Content -Path "dist\SHA256SUMS.txt" -Value $lines -Encoding ascii
           Get-ChildItem "dist" | Select-Object Name, Length
 
       - name: Pack release zip (RustWatch.exe + ffmpeg.exe)
@@ -282,6 +290,7 @@ jobs:
           cp "${ffmpeg_bin}" dist/ffmpeg
           cp README.md LICENSE dist/
           chmod +x dist/RustWatch dist/ffmpeg
+          ( cd dist && sha256sum RustWatch ffmpeg > SHA256SUMS.txt )
           ls -la dist
 
       - name: Pack release archive (RustWatch + ffmpeg)
@@ -363,6 +372,7 @@ jobs:
           cp "${ffmpeg_bin}" dist/ffmpeg
           cp README.md LICENSE dist/
           chmod +x dist/RustWatch dist/ffmpeg
+          ( cd dist && shasum -a 256 RustWatch ffmpeg > SHA256SUMS.txt )
           file dist/RustWatch dist/ffmpeg || true
           ls -la dist
 

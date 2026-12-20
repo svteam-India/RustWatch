@@ -12,10 +12,10 @@ use chrono::Local;
 use std::io::{BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::sync::mpsc::{self, RecvTimeoutError};
-use std::thread;
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
+use std::sync::mpsc::{self, RecvTimeoutError};
 use std::sync::Arc;
+use std::thread;
 use std::time::{Duration, Instant};
 use tokio::sync::watch;
 
@@ -259,10 +259,26 @@ async fn run_camera(
 ) {
     match source.kind {
         CameraKind::TestPattern => {
-            run_test_pattern(&source, tx_frames, tx_status, recording, record_format, stop).await
+            run_test_pattern(
+                &source,
+                tx_frames,
+                tx_status,
+                recording,
+                record_format,
+                stop,
+            )
+            .await
         }
         CameraKind::Rtsp | CameraKind::VideoFile => {
-            run_ffmpeg_loop(&source, tx_frames, tx_status, recording, record_format, stop).await
+            run_ffmpeg_loop(
+                &source,
+                tx_frames,
+                tx_status,
+                recording,
+                record_format,
+                stop,
+            )
+            .await
         }
     }
 }
@@ -291,7 +307,12 @@ async fn run_test_pattern(
         let t = start.elapsed().as_secs_f32();
         let frame = Arc::new(generate_test_pattern(seq, t));
         let format = RecordFormat::from_u8(record_format.load(Ordering::Relaxed));
-        recorder.push(recording.load(Ordering::Relaxed), &source.name, format, &frame);
+        recorder.push(
+            recording.load(Ordering::Relaxed),
+            &source.name,
+            format,
+            &frame,
+        );
         tx_frames.send_replace(Some(frame));
         seq += 1;
     }
@@ -348,7 +369,10 @@ async fn run_ffmpeg_loop(
             }
             // Retry at once when a stream stalls or drops.
             (_, Ok(Err(msg))) => (StreamStatus::Reconnecting(msg), 300),
-            (_, Err(e)) => (StreamStatus::Reconnecting(format!("worker error: {e}")), 300),
+            (_, Err(e)) => (
+                StreamStatus::Reconnecting(format!("worker error: {e}")),
+                300,
+            ),
         };
         tx_frames.send_replace(None);
         tx_status.send_replace(status);
@@ -365,7 +389,11 @@ async fn run_ffmpeg_loop(
 /// Find ffmpeg: first `ffmpeg.exe` (or `ffmpeg`) next to the program, then PATH.
 pub(crate) fn ffmpeg_program() -> std::ffi::OsString {
     let dir = paths::program_dir();
-    let names: &[&str] = if cfg!(windows) { &["ffmpeg.exe"] } else { &["ffmpeg"] };
+    let names: &[&str] = if cfg!(windows) {
+        &["ffmpeg.exe"]
+    } else {
+        &["ffmpeg"]
+    };
     for name in names {
         let path = dir.join(name);
         if path.is_file() {
@@ -435,7 +463,10 @@ fn ffmpeg_reader(
         format!("ffmpeg not found (missing ffmpeg.exe next to RustWatch.exe or on PATH: {e})")
     })?;
 
-    let stdout = child.stdout.take().ok_or_else(|| "ffmpeg: no stdout pipe".to_string())?;
+    let stdout = child
+        .stdout
+        .take()
+        .ok_or_else(|| "ffmpeg: no stdout pipe".to_string())?;
 
     // Drain stderr in its own thread. If nobody reads it, the pipe fills up
     // and ffmpeg blocks on its own log output (common with RTSP errors).
@@ -540,7 +571,12 @@ fn ffmpeg_reader(
                     rgb: buf.clone(),
                 });
                 let format = RecordFormat::from_u8(record_format.load(Ordering::Relaxed));
-                recorder.push(recording.load(Ordering::Relaxed), &source.name, format, &frame);
+                recorder.push(
+                    recording.load(Ordering::Relaxed),
+                    &source.name,
+                    format,
+                    &frame,
+                );
                 tx_frames.send_replace(Some(frame));
                 seq += 1;
             }

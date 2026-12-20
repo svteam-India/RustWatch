@@ -44,9 +44,7 @@ fn resolve_data_dir() -> PathBuf {
     // 3. Install folder is read-only: use the user data folder.
     let base = std::env::var_os("APPDATA")
         .map(PathBuf::from)
-        .or_else(|| {
-            std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local").join("share"))
-        })
+        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local").join("share")))
         .unwrap_or_else(std::env::temp_dir);
     let dir = base.join("RustWatch");
     let _ = std::fs::create_dir_all(&dir);

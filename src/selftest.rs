@@ -13,7 +13,10 @@ fn test_rt() -> tokio::runtime::Runtime {
 }
 
 fn temp_db(tag: &str) -> PathBuf {
-    let p = std::env::temp_dir().join(format!("rustwatch_selftest_{tag}_{}.db", std::process::id()));
+    let p = std::env::temp_dir().join(format!(
+        "rustwatch_selftest_{tag}_{}.db",
+        std::process::id()
+    ));
     cleanup_db(&p);
     p
 }
@@ -62,6 +65,10 @@ fn test_app(db_path: &Path) -> RustWatchApp {
         new_user_pass: String::new(),
         new_user_role: Role::Viewer,
         new_user_error: None,
+        integrity_rx: None,
+        integrity_report: None,
+        integrity_ok_at: None,
+        integrity_dismissed: false,
     }
 }
 
@@ -76,7 +83,12 @@ fn selftest_auth_and_users_panel() {
     app.form_pass = "admin-pass".into();
     app.form_pass2 = "admin-pass".into();
     app.submit_setup();
-    assert_eq!(app.screen, Screen::Dashboard, "setup should log in: {:?}", app.form_error);
+    assert_eq!(
+        app.screen,
+        Screen::Dashboard,
+        "setup should log in: {:?}",
+        app.form_error
+    );
     assert_eq!(app.session.as_ref().unwrap().user.role, Role::Admin);
     println!("SELFTEST: setup created admin and entered dashboard");
 
@@ -86,7 +98,11 @@ fn selftest_auth_and_users_panel() {
     app.new_user_pass = "op1-pass".into();
     app.new_user_role = Role::Operator;
     app.try_add_user();
-    assert!(app.new_user_error.is_none(), "operator error: {:?}", app.new_user_error);
+    assert!(
+        app.new_user_error.is_none(),
+        "operator error: {:?}",
+        app.new_user_error
+    );
     assert!(app.new_user_name.is_empty());
 
     // Duplicate rejected
@@ -94,7 +110,11 @@ fn selftest_auth_and_users_panel() {
     app.new_user_pass = "other-pass".into();
     app.new_user_role = Role::Viewer;
     app.try_add_user();
-    assert!(app.new_user_error.as_deref().unwrap_or("").contains("already exists"));
+    assert!(app
+        .new_user_error
+        .as_deref()
+        .unwrap_or("")
+        .contains("already exists"));
     println!("SELFTEST: duplicate rejected: {:?}", app.new_user_error);
 
     // Admin role rejected
@@ -116,7 +136,11 @@ fn selftest_auth_and_users_panel() {
     // Viewer accepted
     app.new_user_pass = "view1-pass".into();
     app.try_add_user();
-    assert!(app.new_user_error.is_none(), "viewer error: {:?}", app.new_user_error);
+    assert!(
+        app.new_user_error.is_none(),
+        "viewer error: {:?}",
+        app.new_user_error
+    );
 
     let users = app.db.users().unwrap();
     let names: Vec<(String, Role)> = users.iter().map(|u| (u.username.clone(), u.role)).collect();
@@ -148,7 +172,11 @@ fn selftest_auth_and_users_panel() {
     assert_eq!(role, Role::Operator);
     assert!(role.can_operate());
     assert!(!role.can_manage_cameras());
-    println!("SELFTEST: operator login ok, can_operate={} can_manage={}", role.can_operate(), role.can_manage_cameras());
+    println!(
+        "SELFTEST: operator login ok, can_operate={} can_manage={}",
+        role.can_operate(),
+        role.can_manage_cameras()
+    );
 
     // Viewer login
     app.lock_session(None);
@@ -159,7 +187,10 @@ fn selftest_auth_and_users_panel() {
     assert_eq!(role, Role::Viewer);
     assert!(!role.can_operate());
     assert!(!role.can_manage_cameras());
-    println!("SELFTEST: viewer login ok, can_operate={}", role.can_operate());
+    println!(
+        "SELFTEST: viewer login ok, can_operate={}",
+        role.can_operate()
+    );
 
     // Auto-lock after 5 minutes idle
     app.session.as_mut().unwrap().last_activity =
@@ -240,14 +271,24 @@ fn selftest_camera_grid_snapshot_recording_motion() {
     assert!(size_ok);
     assert!(frames_seen > 10, "too few frames: {frames_seen}");
     assert!(max_diff > 0.0, "motion score is always zero");
-    assert!(motion_hits > 0, "motion badge never triggers with default threshold {threshold}");
+    assert!(
+        motion_hits > 0,
+        "motion badge never triggers with default threshold {threshold}"
+    );
     assert!(badge_seen, "motion badge was never active");
 
     // Snapshot
-    let frame = app.cameras[0].stream.latest_frame().expect("no frame for snapshot");
+    let frame = app.cameras[0]
+        .stream
+        .latest_frame()
+        .expect("no frame for snapshot");
     let snap = camera::save_snapshot(&cam_name, &frame).unwrap();
     let snap_size = std::fs::metadata(&snap).unwrap().len();
-    println!("SELFTEST: snapshot {} ({} bytes)", snap.display(), snap_size);
+    println!(
+        "SELFTEST: snapshot {} ({} bytes)",
+        snap.display(),
+        snap_size
+    );
     assert!(snap_size > 1000);
     assert!(
         snap.starts_with(crate::paths::snapshots_dir()),
@@ -275,7 +316,10 @@ fn selftest_camera_grid_snapshot_recording_motion() {
         let deadline = Instant::now() + Duration::from_secs(3);
         while Instant::now() < deadline {
             new_files = std::fs::read_dir(&rec_dir)
-                .map(|rd| rd.filter_map(|e| e.ok().map(|e| e.path())).collect::<Vec<_>>())
+                .map(|rd| {
+                    rd.filter_map(|e| e.ok().map(|e| e.path()))
+                        .collect::<Vec<_>>()
+                })
                 .unwrap_or_default()
                 .into_iter()
                 .filter(|p| !before.contains(p))
@@ -291,7 +335,11 @@ fn selftest_camera_grid_snapshot_recording_motion() {
             "expected one recording file for {fmt:?}, got {new_files:?}"
         );
         let path = new_files[0].clone();
-        assert!(path.is_file(), "recording is not a single file: {}", path.display());
+        assert!(
+            path.is_file(),
+            "recording is not a single file: {}",
+            path.display()
+        );
         let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("");
         assert_eq!(ext, fmt.ext(), "wrong recording extension");
         let safe_prefix: String = cam_name
@@ -301,7 +349,10 @@ fn selftest_camera_grid_snapshot_recording_motion() {
             .trim_matches('_')
             .to_string();
         assert!(
-            path.file_stem().and_then(|s| s.to_str()).unwrap_or("").starts_with(&safe_prefix),
+            path.file_stem()
+                .and_then(|s| s.to_str())
+                .unwrap_or("")
+                .starts_with(&safe_prefix),
             "file name should start with the camera name: {}",
             path.display()
         );
@@ -327,7 +378,12 @@ fn selftest_camera_grid_snapshot_recording_motion() {
             path.display(),
             bytes.len()
         );
-        assert!(header_ok, "recording is not a valid {} file: {}", fmt.ext(), path.display());
+        assert!(
+            header_ok,
+            "recording is not a valid {} file: {}",
+            fmt.ext(),
+            path.display()
+        );
         let _ = std::fs::remove_file(&path);
     }
     if !rec_existed {
@@ -494,13 +550,19 @@ fn selftest_camera_edit_and_delete() {
     assert!(!open, "edit error: {:?}", app.add_error);
     assert!(app.editing_camera.is_none());
     assert_eq!(app.cameras.len(), 1);
-    assert_eq!(app.cameras[0].stream.source.id, id, "edit must keep the camera id");
+    assert_eq!(
+        app.cameras[0].stream.source.id, id,
+        "edit must keep the camera id"
+    );
     assert_eq!(app.cameras[0].stream.source.name, "Front Door");
     let list = app.db.cameras().unwrap();
     assert_eq!(list.len(), 1);
     assert_eq!(list[0].name, "Front Door");
     assert_eq!(list[0].source, "test-pattern://Front Door");
-    println!("SELFTEST: camera edited to '{}' (db: {})", app.cameras[0].stream.source.name, list[0].source);
+    println!(
+        "SELFTEST: camera edited to '{}' (db: {})",
+        app.cameras[0].stream.source.name, list[0].source
+    );
 
     // Edited stream must still deliver frames.
     let deadline = Instant::now() + Duration::from_secs(3);
@@ -541,7 +603,10 @@ fn selftest_camera_edit_and_delete() {
     app.try_add_camera(&mut open);
     assert!(!open, "rtsp edit error: {:?}", app.add_error);
     assert_eq!(app.cameras[0].stream.source.kind, CameraKind::Rtsp);
-    assert_eq!(app.cameras[0].stream.source.source, "rtsp://127.0.0.1:1/gate");
+    assert_eq!(
+        app.cameras[0].stream.source.source,
+        "rtsp://127.0.0.1:1/gate"
+    );
     let saved = app.db.cameras().unwrap();
     assert_eq!(saved[0].kind, CameraKind::Rtsp);
     assert_eq!(saved[0].source, "rtsp://127.0.0.1:1/gate");
@@ -555,7 +620,9 @@ fn selftest_camera_edit_and_delete() {
     app.lock_session(None);
     assert!(app.editing_camera.is_none());
     assert!(app.confirm_delete.is_none());
-    println!("SELFTEST: camera delete removed row and db record; edit/confirm state cleared on lock");
+    println!(
+        "SELFTEST: camera delete removed row and db record; edit/confirm state cleared on lock"
+    );
 
     drop(app);
     cleanup_db(&db_path);
@@ -593,8 +660,13 @@ fn selftest_data_paths_live_next_to_exe() {
     assert_eq!(crate::paths::db_path(), dir.join("rustwatch.db"));
     assert_eq!(crate::paths::snapshots_dir(), dir.join("snapshots"));
     assert_eq!(crate::paths::recordings_dir(), dir.join("recordings"));
-    if std::env::var_os("RUSTWATCH_DATA_DIR").is_none() && crate::paths::is_writable_for_test(&exe_dir) {
-        assert_eq!(dir, exe_dir, "data must be stored in the folder that holds the exe");
+    if std::env::var_os("RUSTWATCH_DATA_DIR").is_none()
+        && crate::paths::is_writable_for_test(&exe_dir)
+    {
+        assert_eq!(
+            dir, exe_dir,
+            "data must be stored in the folder that holds the exe"
+        );
     }
     // No data folder is created in the current (source) folder.
     let cwd_db = std::env::current_dir().unwrap().join("rustwatch.db");
@@ -603,7 +675,11 @@ fn selftest_data_paths_live_next_to_exe() {
     // ffmpeg: use the copy next to the program first, then fall back to PATH.
     assert_eq!(crate::paths::program_dir(), exe_dir);
     let prog = camera::ffmpeg_program();
-    let bundled = exe_dir.join(if cfg!(windows) { "ffmpeg.exe" } else { "ffmpeg" });
+    let bundled = exe_dir.join(if cfg!(windows) {
+        "ffmpeg.exe"
+    } else {
+        "ffmpeg"
+    });
     println!(
         "SELFTEST: ffmpeg program = {:?} (bundled next to exe = {})",
         prog,
@@ -650,7 +726,10 @@ fn selftest_live_rtsp_stream() {
     }
     let status = stream.status();
     println!("SELFTEST: live RTSP url={url} status={status:?} first_seq={first_seq:?}");
-    assert!(first_seq.is_some(), "live RTSP stream gave no frames: {status:?}");
+    assert!(
+        first_seq.is_some(),
+        "live RTSP stream gave no frames: {status:?}"
+    );
 
     let mut last_seq = first_seq.unwrap();
     let start = Instant::now();
@@ -718,7 +797,8 @@ fn selftest_tile_layout_positions() {
         |ctx| app.ui_dashboard(ctx),
     );
 
-    let pos = |t: &str| find_text_center(&out.shapes, t).unwrap_or_else(|| panic!("text not drawn: {t}"));
+    let pos =
+        |t: &str| find_text_center(&out.shapes, t).unwrap_or_else(|| panic!("text not drawn: {t}"));
     let name = pos("Front Door");
     let snapshot = pos("Snapshot");
     let record = pos("Record");
@@ -733,25 +813,53 @@ fn selftest_tile_layout_positions() {
     );
 
     // Tile content must stack vertically, not sit on one line.
-    assert!(snapshot.y > name.y + 20.0, "buttons are not below the camera header");
-    assert!(motion.y > snapshot.y + 10.0, "motion row is not below the buttons");
+    assert!(
+        snapshot.y > name.y + 20.0,
+        "buttons are not below the camera header"
+    );
+    assert!(
+        motion.y > snapshot.y + 10.0,
+        "motion row is not below the buttons"
+    );
     // Button row: Snapshot, Record on the left; Edit, Delete on the right edge.
-    assert!((record.y - snapshot.y).abs() < 3.0, "Record is not on the Snapshot row");
-    assert!((edit.y - snapshot.y).abs() < 3.0, "Edit is not on the button row");
-    assert!((delete.y - snapshot.y).abs() < 3.0, "Delete is not on the button row");
+    assert!(
+        (record.y - snapshot.y).abs() < 3.0,
+        "Record is not on the Snapshot row"
+    );
+    assert!(
+        (edit.y - snapshot.y).abs() < 3.0,
+        "Edit is not on the button row"
+    );
+    assert!(
+        (delete.y - snapshot.y).abs() < 3.0,
+        "Delete is not on the button row"
+    );
     assert!(record.x > snapshot.x + 80.0, "Record overlaps Snapshot");
     assert!(edit.x > record.x + 80.0, "Edit overlaps Record");
     assert!(delete.x > edit.x + 60.0, "Delete overlaps Edit");
     // Tile 1 ends at about half the window width (2x2 grid).
-    assert!(delete.x < 800.0, "Delete is outside the first tile: {delete:?}");
+    assert!(
+        delete.x < 800.0,
+        "Delete is outside the first tile: {delete:?}"
+    );
     // Top bar: username, then + Add Camera, Users, Lock Screen from left to right.
-    assert!(add.x > 1000.0 && users.x > add.x + 60.0 && lock.x > users.x + 40.0, "top bar button order or position is wrong: add={add:?} users={users:?} lock={lock:?}");
+    assert!(
+        add.x > 1000.0 && users.x > add.x + 60.0 && lock.x > users.x + 40.0,
+        "top bar button order or position is wrong: add={add:?} users={users:?} lock={lock:?}"
+    );
 
     // Recording format selector: MKV default, MP4 selectable, set on the stream.
     let mkv = pos("MKV");
     let mp4 = pos("MP4");
-    assert!(mp4.x > mkv.x + 20.0 && (mp4.y - mkv.y).abs() < 3.0, "MKV/MP4 options not side by side: mkv={mkv:?} mp4={mp4:?}");
-    assert_eq!(app.record_format, RecordFormat::Mkv, "MKV must be the default");
+    assert!(
+        mp4.x > mkv.x + 20.0 && (mp4.y - mkv.y).abs() < 3.0,
+        "MKV/MP4 options not side by side: mkv={mkv:?} mp4={mp4:?}"
+    );
+    assert_eq!(
+        app.record_format,
+        RecordFormat::Mkv,
+        "MKV must be the default"
+    );
     assert_eq!(app.cameras[0].stream.record_format(), RecordFormat::Mkv);
     app.record_format = RecordFormat::Mp4;
     app.show_format_help = true;
@@ -770,9 +878,16 @@ fn selftest_tile_layout_positions() {
         },
         |ctx| app.ui_dashboard(ctx),
     );
-    assert_eq!(app.cameras[0].stream.record_format(), RecordFormat::Mp4, "format change did not reach the camera stream");
+    assert_eq!(
+        app.cameras[0].stream.record_format(),
+        RecordFormat::Mp4,
+        "format change did not reach the camera stream"
+    );
     for text in ["Pros", "Cons", "Use MKV", "Use MP4", "Close"] {
-        assert!(find_text_center(&out.shapes, text).is_some(), "format help window is missing: {text}");
+        assert!(
+            find_text_center(&out.shapes, text).is_some(),
+            "format help window is missing: {text}"
+        );
     }
     let pros_count = {
         fn count(shape: &egui::Shape, text: &str) -> usize {
@@ -782,7 +897,10 @@ fn selftest_tile_layout_positions() {
                 _ => 0,
             }
         }
-        out.shapes.iter().map(|c| count(&c.shape, "Pros")).sum::<usize>()
+        out.shapes
+            .iter()
+            .map(|c| count(&c.shape, "Pros"))
+            .sum::<usize>()
     };
     assert_eq!(pros_count, 2, "expected a Pros list for both MKV and MP4");
     app.show_format_help = false;
@@ -822,11 +940,11 @@ fn selftest_delete_needs_confirmation() {
         };
         ctx.run(input, |ctx| app.ui_dashboard(ctx))
     };
-    let click = |app: &mut RustWatchApp, pos: egui::Pos2, run: &mut dyn FnMut(&mut RustWatchApp, Vec<egui::Event>) -> egui::FullOutput| -> egui::FullOutput {
-        let _ = run(
-            app,
-            vec![egui::Event::PointerMoved(pos)],
-        );
+    let click = |app: &mut RustWatchApp,
+                 pos: egui::Pos2,
+                 run: &mut dyn FnMut(&mut RustWatchApp, Vec<egui::Event>) -> egui::FullOutput|
+     -> egui::FullOutput {
+        let _ = run(app, vec![egui::Event::PointerMoved(pos)]);
         let _ = run(
             app,
             vec![egui::Event::PointerButton {
@@ -860,11 +978,20 @@ fn selftest_delete_needs_confirmation() {
     let out = run(&mut app, vec![]);
     let confirm_pos = find_text_center(&out.shapes, "Confirm Delete")
         .expect("confirmation dialog with Confirm Delete button not drawn");
-    assert!(find_text_center(&out.shapes, "Cancel").is_some(), "Cancel button missing");
-    println!("SELFTEST: one click opened confirmation dialog at {confirm_pos:?}; camera still present");
+    assert!(
+        find_text_center(&out.shapes, "Cancel").is_some(),
+        "Cancel button missing"
+    );
+    println!(
+        "SELFTEST: one click opened confirmation dialog at {confirm_pos:?}; camera still present"
+    );
 
     // Cancel keeps the camera.
-    let _ = click(&mut app, find_text_center(&out.shapes, "Cancel").unwrap(), &mut run);
+    let _ = click(
+        &mut app,
+        find_text_center(&out.shapes, "Cancel").unwrap(),
+        &mut run,
+    );
     assert_eq!(app.cameras.len(), 1, "Cancel deleted the camera");
     assert!(app.confirm_delete.is_none());
     assert_eq!(app.db.cameras().unwrap().len(), 1);
@@ -872,16 +999,25 @@ fn selftest_delete_needs_confirmation() {
 
     // Click Delete again, then Confirm Delete -> camera is removed.
     let out = run(&mut app, vec![]);
-    assert!(find_text_center(&out.shapes, "Confirm Delete").is_none(), "dialog still open after Cancel");
-        let del_pos = find_text_center(&out.shapes, "Delete").expect("Delete button not drawn");
+    assert!(
+        find_text_center(&out.shapes, "Confirm Delete").is_none(),
+        "dialog still open after Cancel"
+    );
+    let del_pos = find_text_center(&out.shapes, "Delete").expect("Delete button not drawn");
     let _ = click(&mut app, del_pos, &mut run);
     let out = run(&mut app, vec![]);
     let confirm_pos = find_text_center(&out.shapes, "Confirm Delete")
         .expect("confirmation dialog not drawn on second click");
 
     let _ = click(&mut app, confirm_pos, &mut run);
-    assert!(app.cameras.is_empty(), "Confirm Delete did not remove the camera");
-    assert!(app.db.cameras().unwrap().is_empty(), "Confirm Delete did not remove the db row");
+    assert!(
+        app.cameras.is_empty(),
+        "Confirm Delete did not remove the camera"
+    );
+    assert!(
+        app.db.cameras().unwrap().is_empty(),
+        "Confirm Delete did not remove the db row"
+    );
     assert!(app.confirm_delete.is_none());
     let notice = app.notice.clone().map(|(m, _)| m).unwrap_or_default();
     println!("SELFTEST: Confirm Delete removed camera and db row; notice = {notice:?}");
@@ -919,7 +1055,10 @@ fn selftest_rtsp_failure_and_stop() {
     drop(stream);
     let message = message.expect("dead RTSP URL never reported an error");
     println!("SELFTEST: dead RTSP URL status message = {message:?}");
-    assert!(!message.contains("Option not found"), "ffmpeg rejected an option: {message}");
+    assert!(
+        !message.contains("Option not found"),
+        "ffmpeg rejected an option: {message}"
+    );
 
     // 2. A stalled RTSP server (accepts, never answers): ffmpeg waits in the
     // handshake. Dropping the stream must kill ffmpeg and close the socket.
@@ -945,7 +1084,9 @@ fn selftest_rtsp_failure_and_stop() {
                 Err(_) => break None,
             }
         };
-        let Some(mut sock) = sock.take() else { return; };
+        let Some(mut sock) = sock.take() else {
+            return;
+        };
         // On Windows an accepted socket inherits non-blocking mode.
         let _ = sock.set_nonblocking(false);
         let _ = tx.send(());
@@ -985,7 +1126,10 @@ fn selftest_rtsp_failure_and_stop() {
         t0.elapsed().as_secs_f32()
     );
     assert_eq!(status_while_stalled, StreamStatus::Connecting);
-    assert!(closed, "ffmpeg kept the RTSP connection open after the stream was dropped");
+    assert!(
+        closed,
+        "ffmpeg kept the RTSP connection open after the stream was dropped"
+    );
     drop(rt);
 }
 
@@ -1085,7 +1229,20 @@ fn selftest_ui_screens_render() {
     std::fs::create_dir_all(&dir).unwrap();
     let file = dir.join("sample.mp4");
     let ok = std::process::Command::new("ffmpeg")
-        .args(["-hide_banner", "-loglevel", "error", "-y", "-f", "lavfi", "-i", "testsrc=size=640x360:rate=15", "-t", "2", "-pix_fmt", "yuv420p"])
+        .args([
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-y",
+            "-f",
+            "lavfi",
+            "-i",
+            "testsrc=size=640x360:rate=15",
+            "-t",
+            "2",
+            "-pix_fmt",
+            "yuv420p",
+        ])
         .arg(&file)
         .status()
         .expect("ffmpeg")
@@ -1111,8 +1268,204 @@ fn selftest_ui_screens_render() {
         app.cameras[1].diff
     );
     assert_eq!(app.cameras[1].stream.status(), StreamStatus::Connected);
-    assert!(app.cameras[1].texture.is_some(), "video tile did not create a texture");
-    assert!(app.cameras[1].last_seq.unwrap_or(0) > 0, "video tile did not advance frames");
+    assert!(
+        app.cameras[1].texture.is_some(),
+        "video tile did not create a texture"
+    );
+    assert!(
+        app.cameras[1].last_seq.unwrap_or(0) > 0,
+        "video tile did not advance frames"
+    );
+
+    drop(app);
+    let _ = std::fs::remove_dir_all(&dir);
+    cleanup_db(&db_path);
+}
+
+#[test]
+fn selftest_sha256_and_tamper_popup() {
+    use crate::integrity::{self, IntegrityReport, MANIFEST_NAME, WARN_WAIT_SECS};
+
+    // Known SHA-256 test values (FIPS 180-4).
+    assert_eq!(
+        integrity::sha256_hex(b""),
+        "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    );
+    assert_eq!(
+        integrity::sha256_hex(b"abc"),
+        "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+    );
+    assert_eq!(
+        integrity::sha256_hex(&vec![b'a'; 1000]),
+        "41edece42d63e8d9bf515a9ba6932e1c20cbc9f5a5d134645adb5db1b9737ea3"
+    );
+    println!("SELFTEST: SHA-256 test values ok");
+
+    let dir = std::env::temp_dir().join(format!("rustwatch_integrity_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("RustWatch.exe"), b"program bytes").unwrap();
+    std::fs::write(dir.join("ffmpeg.exe"), b"ffmpeg bytes").unwrap();
+    let h1 = integrity::sha256_file(&dir.join("RustWatch.exe")).unwrap();
+    let h2 = integrity::sha256_file(&dir.join("ffmpeg.exe")).unwrap();
+    let manifest = format!("{h1}  RustWatch.exe\n{h2} *ffmpeg.exe\n");
+    std::fs::write(dir.join(MANIFEST_NAME), &manifest).unwrap();
+
+    // All files match: valid, no warning.
+    let report = integrity::verify_dir(&dir);
+    println!("SELFTEST: integrity valid = {report:?}");
+    assert!(!report.is_tampered());
+    assert!(
+        matches!(&report, IntegrityReport::Valid(c) if c.len() == 2 && c.iter().all(|x| x.ok()))
+    );
+
+    // No hash list (run from source): not checked, no warning.
+    std::fs::remove_file(dir.join(MANIFEST_NAME)).unwrap();
+    assert_eq!(integrity::verify_dir(&dir), IntegrityReport::NotChecked);
+
+    // Changed file: tampered.
+    std::fs::write(dir.join(MANIFEST_NAME), &manifest).unwrap();
+    std::fs::write(dir.join("ffmpeg.exe"), b"changed ffmpeg bytes").unwrap();
+    let tampered = integrity::verify_dir(&dir);
+    assert!(tampered.is_tampered());
+    match &tampered {
+        IntegrityReport::Tampered(c) => {
+            assert!(c[0].ok());
+            assert!(!c[1].ok());
+            assert_eq!(c[1].name, "ffmpeg.exe");
+            assert_eq!(c[1].expected, h2);
+            assert_ne!(c[1].actual.as_deref(), Some(h2.as_str()));
+        }
+        other => panic!("expected tampered, got {other:?}"),
+    }
+    println!("SELFTEST: changed file -> tampered: {tampered:?}");
+
+    // Missing file: tampered with actual = None.
+    std::fs::remove_file(dir.join("ffmpeg.exe")).unwrap();
+    match integrity::verify_dir(&dir) {
+        IntegrityReport::Tampered(c) => assert!(c[1].actual.is_none() && !c[1].ok()),
+        other => panic!("expected tampered for missing file, got {other:?}"),
+    }
+    // Broken hash list: tampered. Path names in the list are ignored.
+    std::fs::write(dir.join(MANIFEST_NAME), "not a hash list\n").unwrap();
+    assert!(integrity::verify_dir(&dir).is_tampered());
+    assert!(
+        integrity::parse_manifest(&format!("{h1}  ../RustWatch.exe\n{h1}  sub/ffmpeg.exe\n"))
+            .is_empty()
+    );
+    println!("SELFTEST: missing file and bad list are tampered; path names are ignored");
+
+    // Warning window: OK stays disabled during the 10-second wait.
+    fn text_starts(shapes: &[egui::epaint::ClippedShape], prefix: &str) -> bool {
+        fn walk(shape: &egui::Shape, prefix: &str) -> bool {
+            match shape {
+                egui::Shape::Text(t) => t.galley.text().starts_with(prefix),
+                egui::Shape::Vec(v) => v.iter().any(|s| walk(s, prefix)),
+                _ => false,
+            }
+        }
+        shapes.iter().any(|c| walk(&c.shape, prefix))
+    }
+
+    let db_path = temp_db("integrity");
+    let mut app = test_app(&db_path);
+    app.integrity_report = Some(tampered);
+    app.integrity_ok_at = Some(Instant::now() + Duration::from_secs(WARN_WAIT_SECS));
+    let ctx = egui::Context::default();
+    let screen = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(1600.0, 900.0));
+    let mut clock = 0.0f64;
+    let mut run = |app: &mut RustWatchApp, events: Vec<egui::Event>| -> egui::FullOutput {
+        clock += 0.05;
+        ctx.run(
+            egui::RawInput {
+                screen_rect: Some(screen),
+                time: Some(clock),
+                events,
+                ..Default::default()
+            },
+            |ctx| app.integrity_popup(ctx),
+        )
+    };
+    let click = |app: &mut RustWatchApp,
+                 pos: egui::Pos2,
+                 run: &mut dyn FnMut(&mut RustWatchApp, Vec<egui::Event>) -> egui::FullOutput|
+     -> egui::FullOutput {
+        let _ = run(app, vec![egui::Event::PointerMoved(pos)]);
+        let _ = run(
+            app,
+            vec![egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: egui::Modifiers::NONE,
+            }],
+        );
+        run(
+            app,
+            vec![egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+        )
+    };
+
+    let _ = run(&mut app, vec![]);
+    let out = run(&mut app, vec![]);
+    assert!(
+        text_starts(&out.shapes, "File tampering detected"),
+        "warning title missing"
+    );
+    assert!(
+        text_starts(&out.shapes, "OK (10 s)"),
+        "OK must show the countdown while disabled"
+    );
+    let ok_pos = find_text_center(&out.shapes, "OK (10 s)").unwrap();
+    let exit_pos = find_text_center(&out.shapes, "EXIT").expect("EXIT button missing");
+    println!("SELFTEST: popup ok_pos={ok_pos:?} exit_pos={exit_pos:?} (OK shows countdown)");
+
+    // A click on the disabled OK button does nothing.
+    let _ = click(&mut app, ok_pos, &mut run);
+    assert!(
+        !app.integrity_dismissed,
+        "OK must not close the warning while disabled"
+    );
+    println!("SELFTEST: click on disabled OK ignored");
+
+    // EXIT closes the window and does not dismiss the warning.
+    let out_exit = click(&mut app, exit_pos, &mut run);
+    let out_next = run(&mut app, vec![]);
+    let closed = [&out_exit, &out_next].iter().any(|o| {
+        o.viewport_output.values().any(|v| {
+            v.commands
+                .iter()
+                .any(|c| matches!(c, egui::ViewportCommand::Close))
+        })
+    });
+    assert!(closed, "EXIT must ask the window to close");
+    assert!(!app.integrity_dismissed, "EXIT must not act like OK");
+    println!("SELFTEST: EXIT sends the window close command");
+
+    // After the 10-second wait OK is enabled and closes the warning.
+    app.integrity_ok_at = Some(Instant::now() - Duration::from_secs(1));
+    let out = run(&mut app, vec![]);
+    let ok_pos = find_text_center(&out.shapes, "OK").expect("OK button not enabled after the wait");
+    assert!(
+        find_text_center(&out.shapes, "EXIT").is_some(),
+        "EXIT button missing after wait"
+    );
+    let _ = click(&mut app, ok_pos, &mut run);
+    assert!(
+        app.integrity_dismissed,
+        "OK click after the wait must close the warning"
+    );
+    let out = run(&mut app, vec![]);
+    assert!(
+        find_text_center(&out.shapes, "File tampering detected").is_none(),
+        "warning still shown after OK"
+    );
+    println!("SELFTEST: OK enabled after the wait and closes the warning");
 
     drop(app);
     let _ = std::fs::remove_dir_all(&dir);

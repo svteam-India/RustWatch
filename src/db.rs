@@ -201,9 +201,9 @@ impl Database {
     }
 
     pub fn cameras(&self) -> rusqlite::Result<Vec<CameraRecord>> {
-        let mut stmt =
-            self.conn
-                .prepare("SELECT id, name, kind, source FROM cameras ORDER BY id ASC")?;
+        let mut stmt = self
+            .conn
+            .prepare("SELECT id, name, kind, source FROM cameras ORDER BY id ASC")?;
         let rows = stmt.query_map([], |row| {
             Ok((
                 row.get::<_, i64>(0)?,

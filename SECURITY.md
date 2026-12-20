@@ -34,6 +34,7 @@ In scope:
 - Role checks: Admin, Operator and Viewer rights.
 - The auto-lock timer after 5 minutes of no input.
 - Handling of RTSP URLs, video files and ffmpeg child processes.
+- The start-up SHA-256 tamper check of the program files (`SHA256SUMS.txt`).
 - File names used for snapshots and recordings, and the data folder location.
 - The release packages: the Windows zips, the Linux and macOS archives, the program files and the bundled `ffmpeg.exe` / `ffmpeg`.
 - The GitHub Actions release workflow and its permissions.
@@ -51,3 +52,4 @@ Out of scope:
 - RTSP credentials in the URL are shown in the Admin camera tile source line. Only Admin accounts can see them.
 - The app runs `ffmpeg.exe` (Windows) or `ffmpeg` (Linux, macOS) from its own folder first and then `ffmpeg` from `PATH`. Only put files you trust in the app folder and on `PATH`.
 - On a shared computer, lock the screen when you leave, or wait for the 5-minute auto-lock.
+- The tamper check compares the program files with `SHA256SUMS.txt` in the app folder. It finds a changed `RustWatch` or `ffmpeg` file. It does not stop an attacker who can replace the program and the hash list together. It does not check the database.

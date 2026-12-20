@@ -1,5 +1,6 @@
 //! egui dashboard: first-time setup, login, camera grid, and controls.
 
+use std::sync::mpsc::{Receiver, TryRecvError};
 use std::time::{Duration, Instant};
 
 use eframe::egui::{
@@ -10,6 +11,7 @@ use eframe::egui::{
 use crate::auth;
 use crate::camera::{self, CameraKind, CameraSource, CameraStream, RecordFormat, StreamStatus};
 use crate::db::{Database, Role, User};
+use crate::integrity::{self, FileCheck, IntegrityReport};
 use crate::paths;
 
 const ACCENT: Color32 = Color32::from_rgb(76, 175, 255);
@@ -136,6 +138,13 @@ pub struct RustWatchApp {
     new_user_pass: String,
     new_user_role: Role,
     new_user_error: Option<String>,
+
+    // SHA-256 tamper check of the program files
+    integrity_rx: Option<Receiver<IntegrityReport>>,
+    integrity_report: Option<IntegrityReport>,
+    // Time when the OK button on the warning window becomes enabled
+    integrity_ok_at: Option<Instant>,
+    integrity_dismissed: bool,
 }
 
 impl RustWatchApp {
@@ -147,6 +156,9 @@ impl RustWatchApp {
             Ok(0) => Screen::Setup,
             _ => Screen::Login,
         };
+
+        // Hash the program files in the background; check the result in update().
+        let integrity_rx = Some(integrity::start_check(paths::program_dir()));
 
         Self {
             db,
@@ -176,11 +188,134 @@ impl RustWatchApp {
             new_user_pass: String::new(),
             new_user_role: Role::Viewer,
             new_user_error: None,
+            integrity_rx,
+            integrity_report: None,
+            integrity_ok_at: None,
+            integrity_dismissed: false,
         }
     }
 
     fn set_notice(&mut self, msg: impl Into<String>) {
         self.notice = Some((msg.into(), Instant::now()));
+    }
+
+    // -----------------------------------------------------------------------
+    // SHA-256 tamper check
+    // -----------------------------------------------------------------------
+
+    fn poll_integrity(&mut self, ctx: &egui::Context) {
+        let Some(rx) = self.integrity_rx.take() else {
+            return;
+        };
+        match rx.try_recv() {
+            Ok(report) => {
+                if report.is_tampered() {
+                    self.integrity_ok_at =
+                        Some(Instant::now() + Duration::from_secs(integrity::WARN_WAIT_SECS));
+                }
+                self.integrity_report = Some(report);
+            }
+            Err(TryRecvError::Empty) => {
+                self.integrity_rx = Some(rx);
+                ctx.request_repaint_after(Duration::from_millis(100));
+            }
+            Err(TryRecvError::Disconnected) => {}
+        }
+    }
+
+    /// Warning window when a program file does not match its SHA-256 hash.
+    /// OK stays disabled for 10 seconds. EXIT closes the app.
+    fn integrity_popup(&mut self, ctx: &egui::Context) {
+        if self.integrity_dismissed {
+            return;
+        }
+        let checks: Vec<FileCheck> = match &self.integrity_report {
+            Some(IntegrityReport::Tampered(checks)) => checks.clone(),
+            _ => return,
+        };
+        let wait_left = self
+            .integrity_ok_at
+            .map(|t| t.saturating_duration_since(Instant::now()))
+            .unwrap_or(Duration::ZERO);
+        let can_ok = wait_left.is_zero();
+        let mut ok = false;
+        let mut exit = false;
+
+        egui::Modal::new(egui::Id::new("integrity_warning")).show(ctx, |ui| {
+            ui.set_width(560.0);
+            ui.label(
+                RichText::new("File tampering detected")
+                    .strong()
+                    .size(20.0)
+                    .color(MOTION_RED),
+            );
+            ui.add_space(6.0);
+            ui.label(
+                "RustWatch hashed its program files with SHA-256 and compared the result with SHA256SUMS.txt. A listed file was changed or is missing.",
+            );
+            ui.add_space(8.0);
+            for c in &checks {
+                if c.ok() {
+                    ui.label(RichText::new(format!("{}: OK", c.name)).strong().color(OK_GREEN));
+                } else {
+                    ui.label(
+                        RichText::new(format!("{}: CHANGED OR MISSING", c.name))
+                            .strong()
+                            .color(MOTION_RED),
+                    );
+                    ui.label(RichText::new(format!("expected: {}", c.expected)).monospace().small());
+                    ui.label(
+                        RichText::new(format!(
+                            "actual:   {}",
+                            c.actual.as_deref().unwrap_or("file missing or unreadable")
+                        ))
+                        .monospace()
+                        .small(),
+                    );
+                }
+            }
+            ui.add_space(10.0);
+            ui.label(
+                RichText::new("If you did not change these files, close the app and download it again from the official release page. Click EXIT to close the app now. OK is enabled 10 seconds after this window opens.")
+                    .small()
+                    .color(Color32::from_gray(175)),
+            );
+            ui.add_space(12.0);
+            ui.horizontal(|ui| {
+                let ok_text = if can_ok {
+                    "OK".to_string()
+                } else {
+                    format!("OK ({} s)", wait_left.as_secs_f64().ceil() as u64)
+                };
+                if ui
+                    .add_enabled(
+                        can_ok,
+                        egui::Button::new(ok_text).min_size(Vec2::new(90.0, 28.0)),
+                    )
+                    .clicked()
+                {
+                    ok = true;
+                }
+                let exit_btn = egui::Button::new(
+                    RichText::new("EXIT").color(Color32::WHITE).strong(),
+                )
+                .fill(Color32::from_rgb(170, 48, 48))
+                .min_size(Vec2::new(90.0, 28.0));
+                if ui.add(exit_btn).clicked() {
+                    exit = true;
+                }
+            });
+        });
+
+        if !can_ok {
+            ctx.request_repaint_after(Duration::from_millis(100));
+        }
+        if ok {
+            self.integrity_dismissed = true;
+        }
+        if exit {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+        }
     }
 
     // -----------------------------------------------------------------------
@@ -306,10 +441,9 @@ impl RustWatchApp {
                             }
 
                             ui.add_space(14.0);
-                            let button = egui::Button::new(
-                                RichText::new("Create Admin Account").strong(),
-                            )
-                            .fill(Color32::from_rgb(38, 96, 160));
+                            let button =
+                                egui::Button::new(RichText::new("Create Admin Account").strong())
+                                    .fill(Color32::from_rgb(38, 96, 160));
                             if ui.add_sized([ui.available_width(), 34.0], button).clicked() {
                                 submit = true;
                             }
@@ -348,7 +482,10 @@ impl RustWatchApp {
         };
         match self.db.create_user(&username, &hash, Role::Admin) {
             Ok(user) => {
-                self.set_notice(format!("Welcome, {}. You are logged in as Admin.", user.username));
+                self.set_notice(format!(
+                    "Welcome, {}. You are logged in as Admin.",
+                    user.username
+                ));
                 self.enter_dashboard(user);
             }
             Err(e) => self.form_error = Some(format!("Could not create user: {e}")),
@@ -374,7 +511,9 @@ impl RustWatchApp {
                         ui.set_width(360.0);
                         ui.vertical(|ui| {
                             ui.label(RichText::new("RustWatch").size(28.0).strong());
-                            ui.label(RichText::new("Sign in to unlock the dashboard").color(ACCENT));
+                            ui.label(
+                                RichText::new("Sign in to unlock the dashboard").color(ACCENT),
+                            );
                             ui.add_space(8.0);
 
                             if let Some(msg) = &self.info_msg {
@@ -402,9 +541,11 @@ impl RustWatchApp {
                             }
                             ui.add_space(8.0);
                             ui.label(
-                                RichText::new("Sessions lock automatically after 5 minutes of inactivity.")
-                                    .small()
-                                    .color(Color32::from_gray(140)),
+                                RichText::new(
+                                    "Sessions lock automatically after 5 minutes of inactivity.",
+                                )
+                                .small()
+                                .color(Color32::from_gray(140)),
                             );
                         });
                     });
@@ -478,7 +619,11 @@ impl RustWatchApp {
                             RecordFormat::Mp4.pros().join(" "),
                             RecordFormat::Mp4.cons().join(" ")
                         ));
-                    if ui.button("?").on_hover_text("Compare MKV and MP4").clicked() {
+                    if ui
+                        .button("?")
+                        .on_hover_text("Compare MKV and MP4")
+                        .clicked()
+                    {
                         self.show_format_help = true;
                     }
                 }
@@ -671,186 +816,197 @@ impl RustWatchApp {
                 // The grid row is a horizontal Ui, so force a vertical stack here.
                 // Without this, all tile content is placed on one line.
                 ui.vertical(|ui| {
-                ui.set_width(size.x - 20.0);
-                ui.set_min_height(size.y - 20.0);
+                    ui.set_width(size.x - 20.0);
+                    ui.set_min_height(size.y - 20.0);
 
-                // --- Header: name, status dot, FPS ---
-                let name = self.cameras[idx].stream.source.name.clone();
-                let raw_source = self.cameras[idx].stream.source.source.clone();
-                let status = self.cameras[idx].stream.status();
-                let fps = self.cameras[idx].fps;
+                    // --- Header: name, status dot, FPS ---
+                    let name = self.cameras[idx].stream.source.name.clone();
+                    let raw_source = self.cameras[idx].stream.source.source.clone();
+                    let status = self.cameras[idx].stream.status();
+                    let fps = self.cameras[idx].fps;
 
-                ui.horizontal(|ui| {
-                    let name_label = ui.label(RichText::new(name).strong().size(15.0));
-                    if role.can_manage_cameras() {
-                        name_label.on_hover_text(format!("Source: {raw_source}"));
-                    }
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        let color = match &status {
-                            StreamStatus::Connected => OK_GREEN,
-                            StreamStatus::Connecting | StreamStatus::Reconnecting(_) => WARN_AMBER,
-                            StreamStatus::Error(_) => MOTION_RED,
-                        };
-                        let (dot_rect, _) =
-                            ui.allocate_exact_size(Vec2::new(12.0, 12.0), Sense::hover());
-                        ui.painter().circle_filled(dot_rect.center(), 4.5, color);
-                        let status_label = ui.label(RichText::new(status.label()).color(color).small());
-                        if !status.detail().is_empty() {
-                            status_label.on_hover_text(status.detail());
+                    ui.horizontal(|ui| {
+                        let name_label = ui.label(RichText::new(name).strong().size(15.0));
+                        if role.can_manage_cameras() {
+                            name_label.on_hover_text(format!("Source: {raw_source}"));
                         }
-                        ui.label(
-                            RichText::new(format!("{fps:.1} FPS"))
-                                .monospace()
-                                .small()
-                                .color(Color32::from_gray(170)),
-                        );
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            let color = match &status {
+                                StreamStatus::Connected => OK_GREEN,
+                                StreamStatus::Connecting | StreamStatus::Reconnecting(_) => {
+                                    WARN_AMBER
+                                }
+                                StreamStatus::Error(_) => MOTION_RED,
+                            };
+                            let (dot_rect, _) =
+                                ui.allocate_exact_size(Vec2::new(12.0, 12.0), Sense::hover());
+                            ui.painter().circle_filled(dot_rect.center(), 4.5, color);
+                            let status_label =
+                                ui.label(RichText::new(status.label()).color(color).small());
+                            if !status.detail().is_empty() {
+                                status_label.on_hover_text(status.detail());
+                            }
+                            ui.label(
+                                RichText::new(format!("{fps:.1} FPS"))
+                                    .monospace()
+                                    .small()
+                                    .color(Color32::from_gray(170)),
+                            );
+                        });
                     });
-                });
-                if role.can_manage_cameras() {
-                    ui.label(
-                        RichText::new(raw_source.clone())
-                            .small()
-                            .color(Color32::from_gray(130)),
+                    if role.can_manage_cameras() {
+                        ui.label(
+                            RichText::new(raw_source.clone())
+                                .small()
+                                .color(Color32::from_gray(130)),
+                        );
+                    }
+
+                    // --- Video area ---
+                    ui.add_space(4.0);
+                    let img_h = (size.y - 150.0).max(70.0);
+                    let avail_w = ui.available_width();
+                    let (area_rect, _) =
+                        ui.allocate_exact_size(Vec2::new(avail_w, img_h), Sense::hover());
+                    ui.painter().rect_filled(
+                        area_rect,
+                        CornerRadius::ZERO,
+                        Color32::from_rgb(10, 11, 14),
                     );
-                }
+                    let img_rect = fit_rect(area_rect, 16.0 / 9.0);
 
-                // --- Video area ---
-                ui.add_space(4.0);
-                let img_h = (size.y - 150.0).max(70.0);
-                let avail_w = ui.available_width();
-                let (area_rect, _) =
-                    ui.allocate_exact_size(Vec2::new(avail_w, img_h), Sense::hover());
-                ui.painter()
-                    .rect_filled(area_rect, CornerRadius::ZERO, Color32::from_rgb(10, 11, 14));
-                let img_rect = fit_rect(area_rect, 16.0 / 9.0);
+                    let view = &self.cameras[idx];
+                    match &view.texture {
+                        Some(tex) => {
+                            ui.painter().image(
+                                tex.id(),
+                                img_rect,
+                                egui::Rect::from_min_max(
+                                    egui::pos2(0.0, 0.0),
+                                    egui::pos2(1.0, 1.0),
+                                ),
+                                Color32::WHITE,
+                            );
+                        }
+                        None => {
+                            let msg = match view.stream.status() {
+                                StreamStatus::Error(e) => format!("Stream unavailable: {e}"),
+                                StreamStatus::Reconnecting(e) if !e.is_empty() => {
+                                    format!("Reconnecting... ({e})")
+                                }
+                                _ => "Waiting for video...".to_string(),
+                            };
+                            ui.painter().text(
+                                area_rect.center(),
+                                Align2::CENTER_CENTER,
+                                msg,
+                                FontId::proportional(13.0),
+                                Color32::from_gray(165),
+                            );
+                        }
+                    }
 
-                let view = &self.cameras[idx];
-                match &view.texture {
-                    Some(tex) => {
-                        ui.painter().image(
-                            tex.id(),
-                            img_rect,
-                            egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
+                    if motion_active {
+                        let badge = egui::Rect::from_min_size(
+                            egui::pos2(img_rect.max.x - 70.0, img_rect.min.y + 8.0),
+                            Vec2::new(62.0, 22.0),
+                        );
+                        ui.painter()
+                            .rect_filled(badge, CornerRadius::same(4), MOTION_RED);
+                        ui.painter().text(
+                            badge.center(),
+                            Align2::CENTER_CENTER,
+                            "MOTION",
+                            FontId::proportional(13.0),
                             Color32::WHITE,
                         );
                     }
-                    None => {
-                        let msg = match view.stream.status() {
-                            StreamStatus::Error(e) => format!("Stream unavailable: {e}"),
-                            StreamStatus::Reconnecting(e) if !e.is_empty() => {
-                                format!("Reconnecting... ({e})")
-                            }
-                            _ => "Waiting for video...".to_string(),
-                        };
-                        ui.painter().text(
-                            area_rect.center(),
-                            Align2::CENTER_CENTER,
-                            msg,
-                            FontId::proportional(13.0),
-                            Color32::from_gray(165),
-                        );
-                    }
-                }
 
-                if motion_active {
-                    let badge = egui::Rect::from_min_size(
-                        egui::pos2(img_rect.max.x - 70.0, img_rect.min.y + 8.0),
-                        Vec2::new(62.0, 22.0),
-                    );
-                    ui.painter()
-                        .rect_filled(badge, CornerRadius::same(4), MOTION_RED);
-                    ui.painter().text(
-                        badge.center(),
-                        Align2::CENTER_CENTER,
-                        "MOTION",
-                        FontId::proportional(13.0),
-                        Color32::WHITE,
-                    );
-                }
-
-                // --- Controls: Snapshot / Record on the left, Edit / Delete on the right ---
-                ui.add_space(6.0);
-                ui.horizontal(|ui| {
-                    if role.can_operate() {
-                        if ui
-                            .add_sized([92.0, 26.0], egui::Button::new("Snapshot"))
-                            .clicked()
-                        {
-                            take_snapshot = true;
-                        }
-                        let rec_on = self.cameras[idx].stream.is_recording();
-                        let label = if rec_on {
-                            RichText::new("Stop Recording").color(Color32::WHITE)
-                        } else {
-                            RichText::new("Record")
-                        };
-                        let fill = if rec_on {
-                            Color32::from_rgb(150, 40, 40)
-                        } else {
-                            Color32::from_rgb(44, 49, 60)
-                        };
-                        if ui
-                            .add_sized([118.0, 26.0], egui::Button::new(label).fill(fill))
-                            .clicked()
-                        {
-                            toggle_rec = true;
-                        }
-                    } else {
-                        ui.label(
-                            RichText::new("View only")
-                                .small()
-                                .color(Color32::from_gray(145)),
-                        );
-                    }
-                    if role.can_manage_cameras() {
-                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            ui.spacing_mut().item_spacing.x = 6.0;
+                    // --- Controls: Snapshot / Record on the left, Edit / Delete on the right ---
+                    ui.add_space(6.0);
+                    ui.horizontal(|ui| {
+                        if role.can_operate() {
                             if ui
-                                .add_sized(
-                                    [78.0, 26.0],
-                                    egui::Button::new(RichText::new("Delete").color(MOTION_RED)),
-                                )
+                                .add_sized([92.0, 26.0], egui::Button::new("Snapshot"))
                                 .clicked()
                             {
-                                ask_delete = true;
+                                take_snapshot = true;
                             }
+                            let rec_on = self.cameras[idx].stream.is_recording();
+                            let label = if rec_on {
+                                RichText::new("Stop Recording").color(Color32::WHITE)
+                            } else {
+                                RichText::new("Record")
+                            };
+                            let fill = if rec_on {
+                                Color32::from_rgb(150, 40, 40)
+                            } else {
+                                Color32::from_rgb(44, 49, 60)
+                            };
                             if ui
-                                .add_sized([78.0, 26.0], egui::Button::new("Edit"))
+                                .add_sized([118.0, 26.0], egui::Button::new(label).fill(fill))
                                 .clicked()
                             {
-                                edit = true;
+                                toggle_rec = true;
                             }
-                        });
-                    }
-                });
-
-                // --- Motion toggle + threshold slider ---
-                ui.horizontal(|ui| {
-                    let view = &mut self.cameras[idx];
-                    ui.checkbox(&mut view.motion_enabled, "Motion");
-                    if view.motion_enabled {
-                        ui.spacing_mut().slider_width = 90.0;
-                        ui.add(
-                            egui::Slider::new(&mut view.threshold, 1.0..=40.0)
-                                .show_value(false)
-                                .clamping(egui::SliderClamping::Always),
-                        )
-                        .on_hover_text(format!(
-                            "Motion threshold: {:.1}. Lower = more sensitive.",
-                            view.threshold
-                        ));
-                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        } else {
                             ui.label(
-                                RichText::new(format!(
-                                    "diff {:.1} / thr {:.1}",
-                                    view.diff, view.threshold
-                                ))
-                                .small()
-                                .color(Color32::from_gray(160)),
+                                RichText::new("View only")
+                                    .small()
+                                    .color(Color32::from_gray(145)),
                             );
-                        });
-                    }
-                });
+                        }
+                        if role.can_manage_cameras() {
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                ui.spacing_mut().item_spacing.x = 6.0;
+                                if ui
+                                    .add_sized(
+                                        [78.0, 26.0],
+                                        egui::Button::new(
+                                            RichText::new("Delete").color(MOTION_RED),
+                                        ),
+                                    )
+                                    .clicked()
+                                {
+                                    ask_delete = true;
+                                }
+                                if ui
+                                    .add_sized([78.0, 26.0], egui::Button::new("Edit"))
+                                    .clicked()
+                                {
+                                    edit = true;
+                                }
+                            });
+                        }
+                    });
+
+                    // --- Motion toggle + threshold slider ---
+                    ui.horizontal(|ui| {
+                        let view = &mut self.cameras[idx];
+                        ui.checkbox(&mut view.motion_enabled, "Motion");
+                        if view.motion_enabled {
+                            ui.spacing_mut().slider_width = 90.0;
+                            ui.add(
+                                egui::Slider::new(&mut view.threshold, 1.0..=40.0)
+                                    .show_value(false)
+                                    .clamping(egui::SliderClamping::Always),
+                            )
+                            .on_hover_text(format!(
+                                "Motion threshold: {:.1}. Lower = more sensitive.",
+                                view.threshold
+                            ));
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                ui.label(
+                                    RichText::new(format!(
+                                        "diff {:.1} / thr {:.1}",
+                                        view.diff, view.threshold
+                                    ))
+                                    .small()
+                                    .color(Color32::from_gray(160)),
+                                );
+                            });
+                        }
+                    });
                 });
             });
 
@@ -1152,7 +1308,8 @@ impl RustWatchApp {
         }
         let role = match self.new_user_role {
             Role::Admin => {
-                self.new_user_error = Some("Only Operator and Viewer accounts can be created here.".to_string());
+                self.new_user_error =
+                    Some("Only Operator and Viewer accounts can be created here.".to_string());
                 return;
             }
             r => r,
@@ -1180,7 +1337,10 @@ impl RustWatchApp {
                 self.new_user_name.clear();
                 self.new_user_pass.clear();
                 self.new_user_error = None;
-                self.set_notice(format!("Created {} account '{}'.", user.role, user.username));
+                self.set_notice(format!(
+                    "Created {} account '{}'.",
+                    user.role, user.username
+                ));
             }
             Err(e) => self.new_user_error = Some(format!("Could not create user: {e}")),
         }
@@ -1217,7 +1377,11 @@ impl RustWatchApp {
                 ui.add_space(8.0);
                 ui.label("Source type");
                 ui.horizontal(|ui| {
-                    ui.selectable_value(&mut self.add_kind, CameraKind::TestPattern, "Test Pattern");
+                    ui.selectable_value(
+                        &mut self.add_kind,
+                        CameraKind::TestPattern,
+                        "Test Pattern",
+                    );
                     ui.selectable_value(&mut self.add_kind, CameraKind::Rtsp, "RTSP URL");
                     ui.selectable_value(&mut self.add_kind, CameraKind::VideoFile, "Video File");
                 });
@@ -1241,9 +1405,11 @@ impl RustWatchApp {
                                 .hint_text("rtsp://user:pass@192.168.1.50:554/stream1"),
                         );
                         ui.label(
-                            RichText::new("Decoded with ffmpeg. The URL is stored in the local database.")
-                                .small()
-                                .color(Color32::from_gray(150)),
+                            RichText::new(
+                                "Decoded with ffmpeg. The URL is stored in the local database.",
+                            )
+                            .small()
+                            .color(Color32::from_gray(150)),
                         );
                     }
                     CameraKind::VideoFile => {
@@ -1254,9 +1420,11 @@ impl RustWatchApp {
                                 .hint_text("C:/videos/sample.mp4"),
                         );
                         ui.label(
-                            RichText::new("Decoded with ffmpeg. The file should exist on this computer.")
-                                .small()
-                                .color(Color32::from_gray(150)),
+                            RichText::new(
+                                "Decoded with ffmpeg. The file should exist on this computer.",
+                            )
+                            .small()
+                            .color(Color32::from_gray(150)),
                         );
                     }
                 }
@@ -1268,13 +1436,20 @@ impl RustWatchApp {
 
                 ui.add_space(12.0);
                 ui.horizontal(|ui| {
-                    let label = if editing { "Save Changes" } else { "Add Camera" };
+                    let label = if editing {
+                        "Save Changes"
+                    } else {
+                        "Add Camera"
+                    };
                     let primary = egui::Button::new(RichText::new(label).strong())
                         .fill(Color32::from_rgb(38, 96, 160));
                     if ui.add_sized([130.0, 28.0], primary).clicked() {
                         submit = true;
                     }
-                    if ui.add_sized([90.0, 28.0], egui::Button::new("Cancel")).clicked() {
+                    if ui
+                        .add_sized([90.0, 28.0], egui::Button::new("Cancel"))
+                        .clicked()
+                    {
                         cancel = true;
                     }
                 });
@@ -1332,9 +1507,7 @@ impl RustWatchApp {
         if let Some(id) = self.editing_camera {
             match self.db.update_camera(id, &name, self.add_kind, &stored) {
                 Ok(()) => {
-                    if let Some(pos) =
-                        self.cameras.iter().position(|v| v.stream.source.id == id)
-                    {
+                    if let Some(pos) = self.cameras.iter().position(|v| v.stream.source.id == id) {
                         let stream = CameraStream::spawn(
                             CameraSource {
                                 id,
@@ -1388,11 +1561,13 @@ impl eframe::App for RustWatchApp {
             self.maximize_pending = false;
             ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(true));
         }
+        self.poll_integrity(ctx);
         match self.screen {
             Screen::Setup => self.ui_setup(ctx),
             Screen::Login => self.ui_login(ctx),
             Screen::Dashboard => self.ui_dashboard(ctx),
         }
+        self.integrity_popup(ctx);
     }
 }
 
@@ -1400,7 +1575,12 @@ impl eframe::App for RustWatchApp {
 // Small helpers
 // ---------------------------------------------------------------------------
 
-fn form_field(ui: &mut egui::Ui, label: &str, value: &mut String, password: bool) -> egui::Response {
+fn form_field(
+    ui: &mut egui::Ui,
+    label: &str,
+    value: &mut String,
+    password: bool,
+) -> egui::Response {
     ui.label(label);
     ui.add(
         egui::TextEdit::singleline(value)

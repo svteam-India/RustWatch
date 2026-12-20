@@ -15,25 +15,25 @@ Open the [latest release](https://github.com/svteam-India/RustWatch/releases/lat
 **Windows x64**
 
 1. Download `RustWatch_<version>_windows_x64.zip`.
-2. Unzip the folder. It holds `RustWatch.exe` and `ffmpeg.exe`. Keep both files together.
+2. Unzip the folder. It holds `RustWatch.exe`, `ffmpeg.exe` and `SHA256SUMS.txt`. Keep all files together.
 3. Run `RustWatch.exe`.
 
 **Windows ARM64** (Windows on ARM computers)
 
 1. Download `RustWatch_<version>_windows_arm64.zip`.
-2. Unzip the folder. It holds `RustWatch.exe` and `ffmpeg.exe`. Keep both files together.
+2. Unzip the folder. It holds `RustWatch.exe`, `ffmpeg.exe` and `SHA256SUMS.txt`. Keep all files together.
 3. Run `RustWatch.exe`.
 
 **Linux x64**
 
 1. Download `RustWatch_<version>_linux_x64.tar.gz`.
-2. Extract it. It holds the program `RustWatch`, `ffmpeg`, `README.md` and `LICENSE`.
+2. Extract it. It holds the program `RustWatch`, `ffmpeg`, `SHA256SUMS.txt`, `README.md` and `LICENSE`.
 3. Start it: `./RustWatch`
 
 **macOS (Apple Silicon)**
 
 1. Download `RustWatch_<version>_macos_arm64.tar.gz`.
-2. Extract it. It holds the program `RustWatch`, `ffmpeg`, `README.md` and `LICENSE`.
+2. Extract it. It holds the program `RustWatch`, `ffmpeg`, `SHA256SUMS.txt`, `README.md` and `LICENSE`.
 3. Start it: `./RustWatch`
 
 The packages are not signed with an Apple or Microsoft developer certificate. If Windows SmartScreen or macOS Gatekeeper shows a warning, allow the app to start. On macOS, right-click `RustWatch` in Finder, click **Open**, then click **Open** again.
@@ -64,6 +64,7 @@ A version with a suffix such as `0.1.0-BETA` is a pre-release. GitHub does not s
 - **Motion detection** per camera: compares consecutive grayscale frames. When the difference exceeds the threshold slider, the tile border turns red and a `MOTION` badge appears.
 - **Snapshots**: saves a timestamped PNG to `./snapshots/`.
 - **Recording**: writes one video file per recording to `./recordings/<camera>_<timestamp>.<ext>` with `ffmpeg` (H.264). Pick the file type in the top bar: **MKV** (default) or **MP4**. The `?` button shows the pros and cons of each type.
+- **Tamper check (SHA-256)**: on start the app hashes `RustWatch` and `ffmpeg` and compares the values with `SHA256SUMS.txt` in the package. If a file was changed or is missing, a warning window opens. **OK** stays disabled for 10 seconds, then it becomes active. **EXIT** closes the app at once.
 - **Live status**: per-tile FPS counter and `Connected` / `Reconnecting` indicator.
 
 ## Prerequisites
@@ -96,6 +97,7 @@ RTSP example: `rtsp://user:password@192.168.1.50:554/stream1`
 | `src/auth.rs` | Argon2 hashing, verification, input rules, auto-lock constant |
 | `src/db.rs` | SQLite schema, users and roles, camera records |
 | `src/camera.rs` | Camera workers, ffmpeg reader, test pattern, motion helpers, snapshots and recording |
+| `src/integrity.rs` | SHA-256 hash of the program files and the `SHA256SUMS.txt` tamper check |
 | `src/ui.rs` | egui screens: setup, login, dashboard, tiles, dialogs |
 
 ## Data written at runtime
@@ -122,10 +124,10 @@ The single workflow `.github/workflows/release.yml` has one job for each platfor
 
 | Job | Runs on | File in the release |
 | --- | --- | --- |
-| `windows-x64` | `windows-latest` | `RustWatch_<version>_windows_x64.zip` (`RustWatch.exe` + `ffmpeg.exe`) |
-| `windows-arm64` | `windows-latest` | `RustWatch_<version>_windows_arm64.zip` (`RustWatch.exe` + `ffmpeg.exe`) |
-| `linux-x64` | `ubuntu-latest` | `RustWatch_<version>_linux_x64.tar.gz` (`RustWatch` + `ffmpeg`) |
-| `macos-arm64` | `macos-latest` | `RustWatch_<version>_macos_arm64.tar.gz` (`RustWatch` + `ffmpeg`) |
+| `windows-x64` | `windows-latest` | `RustWatch_<version>_windows_x64.zip` (`RustWatch.exe` + `ffmpeg.exe` + `SHA256SUMS.txt`) |
+| `windows-arm64` | `windows-latest` | `RustWatch_<version>_windows_arm64.zip` (`RustWatch.exe` + `ffmpeg.exe` + `SHA256SUMS.txt`) |
+| `linux-x64` | `ubuntu-latest` | `RustWatch_<version>_linux_x64.tar.gz` (`RustWatch` + `ffmpeg` + `SHA256SUMS.txt`) |
+| `macos-arm64` | `macos-latest` | `RustWatch_<version>_macos_arm64.tar.gz` (`RustWatch` + `ffmpeg` + `SHA256SUMS.txt`) |
 
 First a small job works out the version and checks the tag. Then the four platform jobs run together. The first one that finishes creates the release. The others find it and add their file. If a release already has that file, the job replaces it. You need one of these ways to start it:
 
