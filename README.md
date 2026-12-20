@@ -4,7 +4,7 @@
 [![Latest release](https://img.shields.io/github/v/release/svteam-India/RustWatch?include_prereleases&label=release)](https://github.com/svteam-India/RustWatch/releases/latest)
 [![Build and Release](https://github.com/svteam-India/RustWatch/actions/workflows/release.yml/badge.svg)](https://github.com/svteam-India/RustWatch/actions/workflows/release.yml)
 [![Platform: Windows x64, Windows ARM64, Linux x64, macOS ARM64](https://img.shields.io/badge/platform-Windows%20x64%20%7C%20Windows%20ARM64%20%7C%20Linux%20x64%20%7C%20macOS%20ARM64-0078D6.svg)](#download)
-[![Rust 2021](https://img.shields.io/badge/Rust-2021-orange.svg)](https://www.rust-lang.org/)
+[![Rust 2024](https://img.shields.io/badge/Rust-2024-orange.svg)](https://www.rust-lang.org/)
 
 A fast, lightweight desktop CCTV viewer and motion-recording dashboard built in pure Rust with egui, SQLite RBAC authentication, and multi-stream RTSP support.
 
