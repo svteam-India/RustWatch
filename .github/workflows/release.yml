@@ -151,6 +151,8 @@ jobs:
           OutFile "RustWatch_installer.exe"
           InstallDir "$PROGRAMFILES64\RustWatch"
           RequestExecutionLevel admin
+          !define MUI_ICON "assets\RustWatch.ico"
+          !define MUI_UNICON "assets\RustWatch.ico"
           !insertmacro MUI_PAGE_DIRECTORY
           !insertmacro MUI_PAGE_INSTFILES
           !insertmacro MUI_UNPAGE_CONFIRM
@@ -292,6 +294,8 @@ jobs:
           OutFile "RustWatch_installer.exe"
           InstallDir "$PROGRAMFILES64\RustWatch"
           RequestExecutionLevel admin
+          !define MUI_ICON "assets\RustWatch.ico"
+          !define MUI_UNICON "assets\RustWatch.ico"
           !insertmacro MUI_PAGE_DIRECTORY
           !insertmacro MUI_PAGE_INSTFILES
           !insertmacro MUI_UNPAGE_CONFIRM
