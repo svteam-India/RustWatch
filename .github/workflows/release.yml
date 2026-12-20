@@ -137,7 +137,7 @@ jobs:
           if (-not (Get-Command makensis -ErrorAction SilentlyContinue)) {
             choco install nsis -y --no-progress
           }
-          makensis /VERSION
+          & "C:\Program Files (x86)\NSIS\makensis.exe" /VERSION
 
       - name: Build NSIS installer (Windows x64)
         shell: pwsh
@@ -162,7 +162,7 @@ jobs:
           SectionEnd
           '@
           Set-Content -Path "installer.nsi" -Value $nsi
-          makensis installer.nsi
+          & "C:\Program Files (x86)\NSIS\makensis.exe" installer.nsi
           if (-not (Test-Path "RustWatch_installer.exe")) { throw "installer build failed" }
           Rename-Item "RustWatch_installer.exe" $env:ASSET
           Get-Item $env:ASSET | Select-Object Name, Length
@@ -265,7 +265,7 @@ jobs:
           if (-not (Get-Command makensis -ErrorAction SilentlyContinue)) {
             choco install nsis -y --no-progress
           }
-          makensis /VERSION
+          & "C:\Program Files (x86)\NSIS\makensis.exe" /VERSION
 
       - name: Build NSIS installer (Windows ARM64)
         shell: pwsh
@@ -290,7 +290,7 @@ jobs:
           SectionEnd
           '@
           Set-Content -Path "installer.nsi" -Value $nsi
-          makensis installer.nsi
+          & "C:\Program Files (x86)\NSIS\makensis.exe" installer.nsi
           if (-not (Test-Path "RustWatch_installer.exe")) { throw "installer build failed" }
           Rename-Item "RustWatch_installer.exe" $env:ASSET
           Get-Item $env:ASSET | Select-Object Name, Length
