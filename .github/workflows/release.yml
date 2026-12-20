@@ -130,6 +130,43 @@ jobs:
           Compress-Archive -Path "dist\*" -DestinationPath $env:ASSET -Force
           Get-Item $env:ASSET | Select-Object Name, Length
 
+      - name: Install NSIS
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          if (-not (Get-Command makensis -ErrorAction SilentlyContinue)) {
+            choco install nsis -y --no-progress
+          }
+          makensis /VERSION
+
+      - name: Build NSIS installer (Windows x64)
+        shell: pwsh
+        env:
+          ASSET: RustWatch_${{ needs.version.outputs.version }}_windows_x64_installer.exe
+        run: |
+          $ErrorActionPreference = "Stop"
+          $nsi = @'
+          !include "MUI2.nsh"
+          Name "RustWatch"
+          OutFile "RustWatch_installer.exe"
+          InstallDir "$PROGRAMFILES64\RustWatch"
+          RequestExecutionLevel admin
+          !insertmacro MUI_PAGE_DIRECTORY
+          !insertmacro MUI_PAGE_INSTFILES
+          !insertmacro MUI_LANGUAGE "English"
+          Section "Install"
+            SetOutPath $INSTDIR
+            File "dist\RustWatch.exe"
+            File "dist\ffmpeg.exe"
+            CreateShortcut "$DESKTOP\RustWatch.lnk" "$INSTDIR\RustWatch.exe"
+          SectionEnd
+          '@
+          Set-Content -Path "installer.nsi" -Value $nsi
+          makensis installer.nsi
+          if (-not (Test-Path "RustWatch_installer.exe")) { throw "installer build failed" }
+          Rename-Item "RustWatch_installer.exe" $env:ASSET
+          Get-Item $env:ASSET | Select-Object Name, Length
+
       - name: Add file to GitHub release
         shell: bash
         env:
@@ -152,6 +189,16 @@ jobs:
           done
           gh release upload "${TAG}" "${ASSET}" --clobber
           if [ -n "${pre_flag}" ]; then gh release edit "${TAG}" --prerelease; fi
+          echo "Release ${TAG} has ${ASSET}."
+
+      - name: Add NSIS installer to GitHub release (Windows x64)
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ASSET: RustWatch_${{ needs.version.outputs.version }}_windows_x64_installer.exe
+        run: |
+          set -euo pipefail
+          gh release upload "${TAG}" "${ASSET}" --clobber
           echo "Release ${TAG} has ${ASSET}."
 
   windows-arm64:
@@ -211,6 +258,43 @@ jobs:
           Compress-Archive -Path "dist\*" -DestinationPath $env:ASSET -Force
           Get-Item $env:ASSET | Select-Object Name, Length
 
+      - name: Install NSIS
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          if (-not (Get-Command makensis -ErrorAction SilentlyContinue)) {
+            choco install nsis -y --no-progress
+          }
+          makensis /VERSION
+
+      - name: Build NSIS installer (Windows ARM64)
+        shell: pwsh
+        env:
+          ASSET: RustWatch_${{ needs.version.outputs.version }}_windows_arm64_installer.exe
+        run: |
+          $ErrorActionPreference = "Stop"
+          $nsi = @'
+          !include "MUI2.nsh"
+          Name "RustWatch"
+          OutFile "RustWatch_installer.exe"
+          InstallDir "$PROGRAMFILES64\RustWatch"
+          RequestExecutionLevel admin
+          !insertmacro MUI_PAGE_DIRECTORY
+          !insertmacro MUI_PAGE_INSTFILES
+          !insertmacro MUI_LANGUAGE "English"
+          Section "Install"
+            SetOutPath $INSTDIR
+            File "dist\RustWatch.exe"
+            File "dist\ffmpeg.exe"
+            CreateShortcut "$DESKTOP\RustWatch.lnk" "$INSTDIR\RustWatch.exe"
+          SectionEnd
+          '@
+          Set-Content -Path "installer.nsi" -Value $nsi
+          makensis installer.nsi
+          if (-not (Test-Path "RustWatch_installer.exe")) { throw "installer build failed" }
+          Rename-Item "RustWatch_installer.exe" $env:ASSET
+          Get-Item $env:ASSET | Select-Object Name, Length
+
       - name: Add file to GitHub release
         shell: bash
         env:
@@ -233,6 +317,16 @@ jobs:
           done
           gh release upload "${TAG}" "${ASSET}" --clobber
           if [ -n "${pre_flag}" ]; then gh release edit "${TAG}" --prerelease; fi
+          echo "Release ${TAG} has ${ASSET}."
+
+      - name: Add NSIS installer to GitHub release (Windows ARM64)
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ASSET: RustWatch_${{ needs.version.outputs.version }}_windows_arm64_installer.exe
+        run: |
+          set -euo pipefail
+          gh release upload "${TAG}" "${ASSET}" --clobber
           echo "Release ${TAG} has ${ASSET}."
 
   linux-x64:
