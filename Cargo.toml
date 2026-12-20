@@ -14,5 +14,8 @@ argon2 = { version = "0.5", features = ["std", "rand"] }
 image = { version = "0.25", default-features = false, features = ["png"] }
 chrono = "0.4"
 
+[build-dependencies]
+winres = "0.1"
+
 [profile.release]
 opt-level = 2

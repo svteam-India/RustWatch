@@ -107,6 +107,7 @@ pub struct RustWatchApp {
     layout: GridLayout,
     cameras: Vec<CameraView>,
     notice: Option<(String, Instant)>,
+    logo_texture: Option<TextureHandle>,
 
     // Setup / login form
     form_user: String,
@@ -160,6 +161,22 @@ impl RustWatchApp {
         // Hash the program files in the background; check the result in update().
         let integrity_rx = Some(integrity::start_check(paths::program_dir()));
 
+        // Load the logo texture for the UI screens.
+        let logo_bytes = include_bytes!("../assets/RustWatch.png");
+        let logo_image = image::load_from_memory(logo_bytes)
+            .expect("could not decode logo")
+            .to_rgba8();
+        let (logo_w, logo_h) = logo_image.dimensions();
+        let logo_color = egui::ColorImage::from_rgba_unmultiplied(
+            [logo_w as usize, logo_h as usize],
+            logo_image.as_raw(),
+        );
+        let logo_texture = Some(cc.egui_ctx.load_texture(
+            "rustwatch_logo",
+            logo_color,
+            TextureOptions::LINEAR,
+        ));
+
         Self {
             db,
             rt,
@@ -183,6 +200,7 @@ impl RustWatchApp {
             add_source: String::new(),
             add_error: None,
             maximize_pending: true,
+            logo_texture,
             show_users: false,
             new_user_name: String::new(),
             new_user_pass: String::new(),
@@ -419,7 +437,11 @@ impl RustWatchApp {
                     .show(ui, |ui| {
                         ui.set_width(360.0);
                         ui.vertical(|ui| {
-                            ui.label(RichText::new("RustWatch").size(28.0).strong());
+                            if let Some(tex) = &self.logo_texture {
+                            ui.add(egui::Image::new(tex).max_size(Vec2::new(72.0, 72.0)));
+                            ui.add_space(6.0);
+                        }
+                        ui.label(RichText::new("RustWatch").size(28.0).strong());
                             ui.label(
                                 RichText::new("First-Time Admin Setup")
                                     .size(16.0)
@@ -510,7 +532,11 @@ impl RustWatchApp {
                     .show(ui, |ui| {
                         ui.set_width(360.0);
                         ui.vertical(|ui| {
-                            ui.label(RichText::new("RustWatch").size(28.0).strong());
+                            if let Some(tex) = &self.logo_texture {
+                            ui.add(egui::Image::new(tex).max_size(Vec2::new(72.0, 72.0)));
+                            ui.add_space(6.0);
+                        }
+                        ui.label(RichText::new("RustWatch").size(28.0).strong());
                             ui.label(
                                 RichText::new("Sign in to unlock the dashboard").color(ACCENT),
                             );
@@ -599,6 +625,9 @@ impl RustWatchApp {
         egui::TopBottomPanel::top("top_bar").show(ctx, |ui| {
             ui.add_space(4.0);
             ui.horizontal(|ui| {
+                if let Some(tex) = &self.logo_texture {
+                    ui.add(egui::Image::new(tex).max_size(Vec2::new(28.0, 28.0)));
+                }
                 ui.label(RichText::new("RustWatch").size(20.0).strong());
                 ui.separator();
                 for l in [GridLayout::One, GridLayout::Two, GridLayout::Three] {
