@@ -137,6 +137,11 @@ pub struct RustWatchApp {
     // Users panel (Admin only)
     show_users: bool,
     show_audit: bool,
+    show_gallery: bool,
+    gallery_files: Vec<std::path::PathBuf>,
+    gallery_selected: Option<std::path::PathBuf>,
+    gallery_texture: Option<TextureHandle>,
+    gallery_error: Option<String>,
     new_user_name: String,
     new_user_pass: String,
     new_user_role: Role,
@@ -212,6 +217,11 @@ impl RustWatchApp {
             dark_theme,
             show_users: false,
             show_audit: false,
+            show_gallery: false,
+            gallery_files: Vec::new(),
+            gallery_selected: None,
+            gallery_texture: None,
+            gallery_error: None,
             new_user_name: String::new(),
             new_user_pass: String::new(),
             new_user_role: Role::Viewer,
@@ -639,6 +649,7 @@ impl RustWatchApp {
         let mut open_add = false;
         let mut open_users = false;
         let mut open_audit = false;
+        let mut open_gallery = false;
 
         egui::TopBottomPanel::top("top_bar").show(ctx, |ui| {
             ui.add_space(4.0);
@@ -675,6 +686,9 @@ impl RustWatchApp {
                     }
                 }
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if ui.button("Snapshots").clicked() {
+                        open_gallery = true;
+                    }
                     let theme_label = if self.dark_theme { "Light Theme" } else { "Dark Theme" };
                     if ui.button(theme_label).clicked() {
                         self.dark_theme = !self.dark_theme;
@@ -732,6 +746,10 @@ impl RustWatchApp {
         }
         if open_audit && role.can_manage_cameras() {
             self.show_audit = true;
+        }
+        if open_gallery {
+            self.refresh_gallery();
+            self.show_gallery = true;
         }
 
         // Expire old notices.
@@ -792,6 +810,7 @@ impl RustWatchApp {
         self.format_help_window(ctx);
         self.users_window(ctx, role);
         self.audit_window(ctx, role);
+        self.gallery_window(ctx);
 
         // Keep frames, FPS counters, motion and the auto-lock timer moving.
         ctx.request_repaint_after(Duration::from_millis(16));
@@ -1487,6 +1506,135 @@ impl RustWatchApp {
             }
         }
         self.set_notice(format!("Imported {added} camera(s) from {}", path.display()));
+    }
+
+    fn refresh_gallery(&mut self) {
+        self.gallery_error = None;
+        let dir = paths::snapshots_dir();
+        let mut files: Vec<std::path::PathBuf> = std::fs::read_dir(&dir)
+            .map(|rd| {
+                rd.filter_map(|e| e.ok().map(|e| e.path()))
+                    .filter(|p| {
+                        p.extension()
+                            .and_then(|e| e.to_str())
+                            .map(|e| e.eq_ignore_ascii_case("png"))
+                            .unwrap_or(false)
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        files.sort_by_key(|p| {
+            std::fs::metadata(p)
+                .and_then(|m| m.modified())
+                .ok()
+        });
+        files.reverse();
+        self.gallery_files = files;
+    }
+
+    fn load_gallery_image(&mut self, ctx: &egui::Context, path: &std::path::Path) {
+        match image::open(path) {
+            Ok(img) => {
+                let rgba = img.to_rgba8();
+                let (w, h) = rgba.dimensions();
+                let color = egui::ColorImage::from_rgba_unmultiplied(
+                    [w as usize, h as usize],
+                    rgba.as_raw(),
+                );
+                self.gallery_texture = Some(ctx.load_texture(
+                    format!("snapshot_{}", path.display()),
+                    color,
+                    TextureOptions::LINEAR,
+                ));
+                self.gallery_selected = Some(path.to_path_buf());
+                self.gallery_error = None;
+            }
+            Err(e) => {
+                self.gallery_error = Some(format!("Could not open image: {e}"));
+            }
+        }
+    }
+
+    fn gallery_window(&mut self, ctx: &egui::Context) {
+        if !self.show_gallery {
+            return;
+        }
+        let mut open = true;
+        let mut close = false;
+        let mut choose: Option<std::path::PathBuf> = None;
+        let mut refresh = false;
+        egui::Window::new("Snapshot Gallery")
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(true)
+            .anchor(Align2::CENTER_CENTER, [0.0, 0.0])
+            .show(ctx, |ui| {
+                ui.set_width(880.0);
+                ui.horizontal(|ui| {
+                    if ui.button("Refresh").clicked() {
+                        refresh = true;
+                    }
+                    if ui.button("Close").clicked() {
+                        close = true;
+                    }
+                    ui.label(
+                        RichText::new(format!("{} snapshot(s)", self.gallery_files.len()))
+                            .small()
+                            .color(Color32::from_gray(150)),
+                    );
+                });
+                ui.add_space(6.0);
+                ui.separator();
+                ui.add_space(6.0);
+                if let Some(err) = &self.gallery_error {
+                    ui.colored_label(MOTION_RED, err);
+                }
+                ui.horizontal(|ui| {
+                    ui.vertical(|ui| {
+                        ui.set_width(260.0);
+                        egui::ScrollArea::vertical()
+                            .id_salt("gallery_list")
+                            .max_height(420.0)
+                            .show(ui, |ui| {
+                                if self.gallery_files.is_empty() {
+                                    ui.label("No snapshots saved yet.");
+                                }
+                                for path in &self.gallery_files {
+                                    let name = path
+                                        .file_name()
+                                        .and_then(|n| n.to_str())
+                                        .unwrap_or("snapshot.png");
+                                    let selected =
+                                        self.gallery_selected.as_deref() == Some(path.as_path());
+                                    if ui.selectable_label(selected, name).clicked() {
+                                        choose = Some(path.clone());
+                                    }
+                                }
+                            });
+                    });
+                    ui.separator();
+                    ui.vertical(|ui| {
+                        ui.set_min_width(560.0);
+                        if let Some(tex) = &self.gallery_texture {
+                            ui.add(
+                                egui::Image::new(tex)
+                                    .max_size(Vec2::new(560.0, 440.0)),
+                            );
+                        } else {
+                            ui.label("Pick a snapshot to view it.");
+                        }
+                    });
+                });
+            });
+        if refresh {
+            self.refresh_gallery();
+        }
+        if let Some(path) = choose {
+            self.load_gallery_image(ctx, &path);
+        }
+        if !open || close {
+            self.show_gallery = false;
+        }
     }
 
     fn try_add_user(&mut self) {
