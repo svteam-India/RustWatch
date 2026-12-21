@@ -66,6 +66,7 @@ pub struct CameraRecord {
     pub name: String,
     pub kind: CameraKind,
     pub source: String,
+    pub ptz_url: String,
 }
 
 #[derive(Debug, Clone)]
@@ -98,6 +99,7 @@ impl Database {
                  name       TEXT NOT NULL,
                  kind       TEXT NOT NULL,
                  source     TEXT NOT NULL,
+                 ptz_url    TEXT NOT NULL DEFAULT '',
                  created_at TEXT NOT NULL DEFAULT (datetime('now'))
              );
              CREATE TABLE IF NOT EXISTS settings (
@@ -112,6 +114,10 @@ impl Database {
                  created_at TEXT NOT NULL DEFAULT (datetime('now'))
              );",
         )?;
+        let _ = conn.execute(
+            "ALTER TABLE cameras ADD COLUMN ptz_url TEXT NOT NULL DEFAULT ''",
+            [],
+        );
         Ok(Self { conn })
     }
 
@@ -238,16 +244,18 @@ impl Database {
         name: &str,
         kind: CameraKind,
         source: &str,
+        ptz_url: &str,
     ) -> rusqlite::Result<CameraRecord> {
         self.conn.execute(
-            "INSERT INTO cameras (name, kind, source) VALUES (?1, ?2, ?3)",
-            params![name, kind.as_str(), source],
+            "INSERT INTO cameras (name, kind, source, ptz_url) VALUES (?1, ?2, ?3, ?4)",
+            params![name, kind.as_str(), source, ptz_url],
         )?;
         Ok(CameraRecord {
             id: self.conn.last_insert_rowid(),
             name: name.to_string(),
             kind,
             source: source.to_string(),
+            ptz_url: ptz_url.to_string(),
         })
     }
 
@@ -257,10 +265,11 @@ impl Database {
         name: &str,
         kind: CameraKind,
         source: &str,
+        ptz_url: &str,
     ) -> rusqlite::Result<()> {
         self.conn.execute(
-            "UPDATE cameras SET name = ?1, kind = ?2, source = ?3 WHERE id = ?4",
-            params![name, kind.as_str(), source, id],
+            "UPDATE cameras SET name = ?1, kind = ?2, source = ?3, ptz_url = ?4 WHERE id = ?5",
+            params![name, kind.as_str(), source, ptz_url, id],
         )?;
         Ok(())
     }
@@ -274,23 +283,25 @@ impl Database {
     pub fn cameras(&self) -> rusqlite::Result<Vec<CameraRecord>> {
         let mut stmt = self
             .conn
-            .prepare("SELECT id, name, kind, source FROM cameras ORDER BY id ASC")?;
+            .prepare("SELECT id, name, kind, source, ptz_url FROM cameras ORDER BY id ASC")?;
         let rows = stmt.query_map([], |row| {
             Ok((
                 row.get::<_, i64>(0)?,
                 row.get::<_, String>(1)?,
                 row.get::<_, String>(2)?,
                 row.get::<_, String>(3)?,
+                row.get::<_, String>(4)?,
             ))
         })?;
         let mut out = Vec::new();
         for row in rows {
-            let (id, name, kind, source) = row?;
+            let (id, name, kind, source, ptz_url) = row?;
             out.push(CameraRecord {
                 id,
                 name,
                 kind: CameraKind::from_str(&kind).unwrap_or(CameraKind::TestPattern),
                 source,
+                ptz_url,
             });
         }
         Ok(out)

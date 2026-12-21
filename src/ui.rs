@@ -1,5 +1,6 @@
 //! egui dashboard: first-time setup, login, camera grid, and controls.
 
+use std::io::{Read, Write};
 use std::sync::mpsc::{Receiver, TryRecvError};
 use std::time::{Duration, Instant};
 
@@ -71,6 +72,8 @@ struct CameraView {
     threshold: f32,
     zone: [f32; 4],
     show_zone: bool,
+    ptz_url: String,
+    show_ptz: bool,
     prev_gray: Option<Vec<u8>>,
     diff: f32,
     last_motion: Option<Instant>,
@@ -95,6 +98,8 @@ impl CameraView {
             threshold: 2.0,
             zone: [0.0, 0.0, 1.0, 1.0],
             show_zone: false,
+            ptz_url: String::new(),
+            show_ptz: false,
             prev_gray: None,
             diff: 0.0,
             last_motion: None,
@@ -160,6 +165,7 @@ pub struct RustWatchApp {
     add_name: String,
     add_kind: CameraKind,
     add_source: String,
+    add_ptz_url: String,
     add_error: Option<String>,
     test_rx: Option<Receiver<Result<String, String>>>,
     test_result: Option<Result<String, String>>,
@@ -250,6 +256,7 @@ impl RustWatchApp {
             add_name: String::new(),
             add_kind: CameraKind::TestPattern,
             add_source: String::new(),
+            add_ptz_url: String::new(),
             add_error: None,
             test_rx: None,
             test_result: None,
@@ -440,7 +447,9 @@ impl RustWatchApp {
                         self.rt.handle(),
                     );
                     stream.set_record_format(self.record_format);
-                    self.cameras.push(CameraView::new(stream));
+                    let mut view = CameraView::new(stream);
+                    view.ptz_url = rec.ptz_url;
+                    self.cameras.push(view);
                 }
             }
             Err(e) => self.set_notice(format!("Could not load cameras: {e}")),
@@ -880,6 +889,7 @@ impl RustWatchApp {
         self.recordings_window(ctx);
         self.health_window(ctx);
         self.motion_zone_window(ctx);
+        self.ptz_window(ctx);
 
         // Keep frames, FPS counters, motion and the auto-lock timer moving.
         ctx.request_repaint_after(Duration::from_millis(16));
@@ -1180,6 +1190,9 @@ impl RustWatchApp {
                         if ui.button("Zone").clicked() {
                             view.show_zone = true;
                         }
+                        if !view.ptz_url.is_empty() && ui.button("PTZ").clicked() {
+                            view.show_ptz = true;
+                        }
                         if view.motion_enabled {
                             ui.spacing_mut().slider_width = 90.0;
                             ui.add(
@@ -1240,16 +1253,22 @@ impl RustWatchApp {
             }
         }
         if edit {
-            let src = &self.cameras[idx].stream.source;
-            self.editing_camera = Some(src.id);
-            self.add_name = src.name.clone();
-            self.add_kind = src.kind;
-            self.add_source = if src.kind == CameraKind::TestPattern {
+            let (id, kind, name, source) = {
+                let src = &self.cameras[idx].stream.source;
+                (src.id, src.kind, src.name.clone(), src.source.clone())
+            };
+            self.editing_camera = Some(id);
+            self.add_name = name;
+            self.add_kind = kind;
+            self.add_source = if kind == CameraKind::TestPattern {
                 String::new()
             } else {
-                src.source.clone()
+                source
             };
+            self.add_ptz_url = self.cameras[idx].ptz_url.clone();
             self.add_error = None;
+            self.test_result = None;
+            self.discovered.clear();
             self.show_add = true;
         }
         if ask_delete {
@@ -1585,7 +1604,7 @@ impl RustWatchApp {
             } else {
                 source.to_string()
             };
-            match self.db.add_camera(name, kind, &source) {
+            match self.db.add_camera(name, kind, &source, "") {
                 Ok(rec) => {
                     let stream = CameraStream::spawn(
                         CameraSource {
@@ -1597,7 +1616,9 @@ impl RustWatchApp {
                         self.rt.handle(),
                     );
                     stream.set_record_format(self.record_format);
-                    self.cameras.push(CameraView::new(stream));
+                    let mut view = CameraView::new(stream);
+                    view.ptz_url = rec.ptz_url;
+                    self.cameras.push(view);
                     added += 1;
                 }
                 Err(e) => {
@@ -1906,6 +1927,63 @@ impl RustWatchApp {
         }
     }
 
+    fn ptz_window(&mut self, ctx: &egui::Context) {
+        let Some(idx) = self.cameras.iter().position(|v| v.show_ptz) else {
+            return;
+        };
+        let name = self.cameras[idx].stream.source.name.clone();
+        let ptz_url = self.cameras[idx].ptz_url.clone();
+        let mut open = true;
+        let mut close = false;
+        let mut action: Option<&'static str> = None;
+        egui::Window::new(format!("PTZ - {name}"))
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(false)
+            .anchor(Align2::CENTER_CENTER, [0.0, 0.0])
+            .show(ctx, |ui| {
+                ui.set_width(240.0);
+                ui.label("Move the camera:");
+                ui.add_space(8.0);
+                ui.vertical_centered(|ui| {
+                    if ui.add_sized([70.0, 30.0], egui::Button::new("Up")).clicked() {
+                        action = Some("up");
+                    }
+                    ui.horizontal(|ui| {
+                        if ui.add_sized([70.0, 30.0], egui::Button::new("Left")).clicked() {
+                            action = Some("left");
+                        }
+                        if ui.add_sized([70.0, 30.0], egui::Button::new("Right")).clicked() {
+                            action = Some("right");
+                        }
+                    });
+                    if ui.add_sized([70.0, 30.0], egui::Button::new("Down")).clicked() {
+                        action = Some("down");
+                    }
+                });
+                ui.add_space(8.0);
+                if ui.button("Close").clicked() {
+                    close = true;
+                }
+            });
+        if let Some(act) = action {
+            match send_ptz(&ptz_url, act) {
+                Ok(()) => self.set_notice(format!("PTZ command '{act}' sent to '{name}'.")),
+                Err(e) => self.set_notice(format!("PTZ command failed: {e}")),
+            }
+            if let Some(s) = &self.session {
+                let _ = self.db.log_action(
+                    &s.user.username,
+                    "ptz",
+                    &format!("Sent PTZ '{act}' to '{name}'"),
+                );
+            }
+        }
+        if !open || close {
+            self.cameras[idx].show_ptz = false;
+        }
+    }
+
     fn motion_zone_window(&mut self, ctx: &egui::Context) {
         let Some(idx) = self.cameras.iter().position(|v| v.show_zone) else {
             return;
@@ -2141,6 +2219,18 @@ impl RustWatchApp {
                     }
                 }
 
+                ui.add_space(8.0);
+                ui.label("PTZ command URL (optional)");
+                ui.add(
+                    egui::TextEdit::singleline(&mut self.add_ptz_url)
+                        .desired_width(f32::INFINITY)
+                        .hint_text("http://192.168.1.50/ptz?action={action}"),
+                );
+                ui.label(
+                    RichText::new("Use {action} as the place for left, right, up or down.")
+                        .small()
+                        .color(Color32::from_gray(150)),
+                );
                 if self.add_kind != CameraKind::TestPattern {
                     ui.add_space(8.0);
                     if ui.button("Test Connection").clicked() {
@@ -2246,10 +2336,11 @@ impl RustWatchApp {
             CameraKind::TestPattern => format!("test-pattern://{}", name),
             CameraKind::Rtsp | CameraKind::VideoFile => source,
         };
+        let ptz_url = self.add_ptz_url.trim().to_string();
 
         // Edit an existing camera: save it and restart its stream.
         if let Some(id) = self.editing_camera {
-            match self.db.update_camera(id, &name, self.add_kind, &stored) {
+            match self.db.update_camera(id, &name, self.add_kind, &stored, &ptz_url) {
                 Ok(()) => {
                     if let Some(pos) = self.cameras.iter().position(|v| v.stream.source.id == id) {
                         let stream = CameraStream::spawn(
@@ -2261,7 +2352,9 @@ impl RustWatchApp {
                             },
                             self.rt.handle(),
                         );
-                        self.cameras[pos] = CameraView::new(stream);
+                        let mut view = CameraView::new(stream);
+                        view.ptz_url = ptz_url.clone();
+                        self.cameras[pos] = view;
                     }
                     let actor = self
                         .session
@@ -2273,6 +2366,7 @@ impl RustWatchApp {
                         .log_action(&actor, "camera_edit", &format!("Saved camera '{name}'"));
                     self.add_name.clear();
                     self.add_source.clear();
+                    self.add_ptz_url.clear();
                     self.add_error = None;
                     self.editing_camera = None;
                     *open = false;
@@ -2283,7 +2377,7 @@ impl RustWatchApp {
             return;
         }
 
-        match self.db.add_camera(&name, self.add_kind, &stored) {
+        match self.db.add_camera(&name, self.add_kind, &stored, &ptz_url) {
             Ok(rec) => {
                 let stream = CameraStream::spawn(
                     CameraSource {
@@ -2295,7 +2389,9 @@ impl RustWatchApp {
                     self.rt.handle(),
                 );
                 stream.set_record_format(self.record_format);
-                self.cameras.push(CameraView::new(stream));
+                let mut view = CameraView::new(stream);
+                view.ptz_url = rec.ptz_url.clone();
+                self.cameras.push(view);
                 let actor = self
                     .session
                     .as_ref()
@@ -2306,6 +2402,7 @@ impl RustWatchApp {
                     .log_action(&actor, "camera_add", &format!("Added camera '{}'", rec.name));
                 self.add_name.clear();
                 self.add_source.clear();
+                self.add_ptz_url.clear();
                 self.add_error = None;
                 *open = false;
                 self.set_notice(format!("Added camera '{}'.", rec.name));
@@ -2396,6 +2493,49 @@ fn form_field(
             .desired_width(f32::INFINITY)
             .hint_text(label),
     )
+}
+
+fn send_ptz(url: &str, action: &str) -> Result<(), String> {
+    let final_url = if url.contains("{action}") {
+        url.replace("{action}", action)
+    } else if url.contains('?') {
+        format!("{url}&action={action}")
+    } else {
+        format!("{url}?action={action}")
+    };
+    let rest = final_url
+        .strip_prefix("http://")
+        .ok_or_else(|| "Only http:// PTZ URLs are supported.".to_string())?;
+    let (host_port, path) = match rest.find('/') {
+        Some(i) => (&rest[..i], &rest[i..]),
+        None => (rest, "/"),
+    };
+    let addr = if host_port.contains(':') {
+        host_port.to_string()
+    } else {
+        format!("{host_port}:80")
+    };
+    let mut stream = std::net::TcpStream::connect(&addr)
+        .map_err(|e| format!("Could not connect to {addr}: {e}"))?;
+    let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
+    let request = format!(
+        "GET {path} HTTP/1.1\r\nHost: {host_port}\r\nConnection: close\r\n\r\n"
+    );
+    stream
+        .write_all(request.as_bytes())
+        .map_err(|e| format!("Could not send PTZ command: {e}"))?;
+    let mut response = String::new();
+    let _ = stream.read_to_string(&mut response);
+    if let Some(code) = response
+        .lines()
+        .next()
+        .and_then(|l| l.split_whitespace().nth(1))
+    {
+        if !code.starts_with('2') && !code.starts_with('3') {
+            return Err(format!("Camera returned HTTP {code}."));
+        }
+    }
+    Ok(())
 }
 
 fn send_motion_alert(camera_name: &str) {
