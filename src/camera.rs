@@ -239,6 +239,7 @@ pub struct CameraStream {
     recording: Arc<AtomicBool>,
     record_format: Arc<AtomicU8>,
     schedule: Arc<std::sync::Mutex<Schedule>>,
+    filename_template: Arc<std::sync::Mutex<String>>,
     stop: Arc<AtomicBool>,
 }
 
@@ -250,12 +251,14 @@ impl CameraStream {
         let recording = Arc::new(AtomicBool::new(false));
         let record_format = Arc::new(AtomicU8::new(RecordFormat::Mkv as u8));
         let schedule = Arc::new(std::sync::Mutex::new(Schedule::default()));
+        let filename_template = Arc::new(std::sync::Mutex::new("{camera}_{datetime}".to_string()));
         let stop = Arc::new(AtomicBool::new(false));
 
         let worker_source = source.clone();
         let worker_recording = recording.clone();
         let worker_format = record_format.clone();
         let worker_schedule = schedule.clone();
+        let worker_template = filename_template.clone();
         let worker_stop = stop.clone();
         rt.spawn(async move {
             run_camera(
@@ -265,6 +268,7 @@ impl CameraStream {
                 worker_recording,
                 worker_format,
                 worker_schedule,
+                worker_template,
                 worker_stop,
             )
             .await;
@@ -277,6 +281,7 @@ impl CameraStream {
             recording,
             record_format,
             schedule,
+            filename_template,
             stop,
         }
     }
@@ -308,11 +313,10 @@ impl CameraStream {
         }
     }
 
-    pub fn schedule(&self) -> Schedule {
-        self.schedule
-            .lock()
-            .map(|g| *g)
-            .unwrap_or_default()
+    pub fn set_filename_template(&self, template: &str) {
+        if let Ok(mut guard) = self.filename_template.lock() {
+            *guard = template.to_string();
+        }
     }
 
     #[cfg(test)]
@@ -332,6 +336,13 @@ impl Drop for CameraStream {
 // Worker
 // ---------------------------------------------------------------------------
 
+fn current_template(template: &Arc<std::sync::Mutex<String>>) -> String {
+    template
+        .lock()
+        .map(|s| s.clone())
+        .unwrap_or_else(|_| "{camera}_{datetime}".to_string())
+}
+
 fn schedule_allows(schedule: &Arc<std::sync::Mutex<Schedule>>) -> bool {
     schedule
         .lock()
@@ -346,6 +357,7 @@ async fn run_camera(
     recording: Arc<AtomicBool>,
     record_format: Arc<AtomicU8>,
     schedule: Arc<std::sync::Mutex<Schedule>>,
+    filename_template: Arc<std::sync::Mutex<String>>,
     stop: Arc<AtomicBool>,
 ) {
     match source.kind {
@@ -357,6 +369,7 @@ async fn run_camera(
                 recording,
                 record_format,
                 schedule,
+                filename_template,
                 stop,
             )
             .await
@@ -369,6 +382,7 @@ async fn run_camera(
                 recording,
                 record_format,
                 schedule,
+                filename_template,
                 stop,
             )
             .await
@@ -383,6 +397,7 @@ async fn run_test_pattern(
     recording: Arc<AtomicBool>,
     record_format: Arc<AtomicU8>,
     schedule: Arc<std::sync::Mutex<Schedule>>,
+    filename_template: Arc<std::sync::Mutex<String>>,
     stop: Arc<AtomicBool>,
 ) {
     tx_status.send_replace(StreamStatus::Connected);
@@ -401,10 +416,12 @@ async fn run_test_pattern(
         let t = start.elapsed().as_secs_f32();
         let frame = Arc::new(generate_test_pattern(seq, t));
         let format = RecordFormat::from_u8(record_format.load(Ordering::Relaxed));
+        let template = current_template(&filename_template);
         recorder.push(
             recording.load(Ordering::Relaxed) && schedule_allows(&schedule),
             &source.name,
             format,
+            &template,
             &frame,
         );
         tx_frames.send_replace(Some(frame));
@@ -419,6 +436,7 @@ async fn run_ffmpeg_loop(
     recording: Arc<AtomicBool>,
     record_format: Arc<AtomicU8>,
     schedule: Arc<std::sync::Mutex<Schedule>>,
+    filename_template: Arc<std::sync::Mutex<String>>,
     stop: Arc<AtomicBool>,
 ) {
     // RTSP: start with UDP (the RTSP default). If that gives no video, the
@@ -438,6 +456,7 @@ async fn run_ffmpeg_loop(
         let rec = recording.clone();
         let fmt = record_format.clone();
         let sched = schedule.clone();
+        let tmpl = filename_template.clone();
         let st = stop.clone();
         let udp = rtsp_udp;
         let delivered = Arc::new(AtomicBool::new(false));
@@ -445,7 +464,7 @@ async fn run_ffmpeg_loop(
 
         // ffmpeg uses a blocking child process and blocking pipe reads.
         let result = tokio::task::spawn_blocking(move || {
-            ffmpeg_reader(&src, &tx_f, &tx_s, &rec, &fmt, &sched, &st, udp, &delivered_worker)
+            ffmpeg_reader(&src, &tx_f, &tx_s, &rec, &fmt, &sched, &tmpl, &st, udp, &delivered_worker)
         })
         .await;
 
@@ -519,6 +538,7 @@ fn ffmpeg_reader(
     recording: &Arc<AtomicBool>,
     record_format: &Arc<AtomicU8>,
     schedule: &Arc<std::sync::Mutex<Schedule>>,
+    filename_template: &Arc<std::sync::Mutex<String>>,
     stop: &Arc<AtomicBool>,
     rtsp_udp: bool,
     delivered: &Arc<AtomicBool>,
@@ -668,10 +688,12 @@ fn ffmpeg_reader(
                     rgb: buf.clone(),
                 });
                 let format = RecordFormat::from_u8(record_format.load(Ordering::Relaxed));
+                let template = current_template(filename_template);
                 recorder.push(
                     recording.load(Ordering::Relaxed) && schedule_allows(schedule),
                     &source.name,
                     format,
+                    &template,
                     &frame,
                 );
                 tx_frames.send_replace(Some(frame));
@@ -728,7 +750,7 @@ impl Recorder {
     /// Send frames to ffmpeg and write `./recordings/<camera>_<timestamp>.<ext>`.
     /// The file starts when recording is switched on and is closed when it is
     /// switched off.
-    fn push(&mut self, active: bool, camera_name: &str, format: RecordFormat, frame: &Frame) {
+    fn push(&mut self, active: bool, camera_name: &str, format: RecordFormat, template: &str, frame: &Frame) {
         if !active {
             self.finish();
             self.failed = false;
@@ -738,7 +760,7 @@ impl Recorder {
             if self.failed {
                 return;
             }
-            if let Err(e) = self.start(camera_name, format) {
+            if let Err(e) = self.start(camera_name, format, template) {
                 eprintln!("recording could not start: {e}");
                 self.failed = true;
                 return;
@@ -756,13 +778,22 @@ impl Recorder {
         }
     }
 
-    fn start(&mut self, camera_name: &str, format: RecordFormat) -> Result<(), String> {
+    fn start(&mut self, camera_name: &str, format: RecordFormat, template: &str) -> Result<(), String> {
         let dir = paths::recordings_dir();
         std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
         cleanup_old_recordings(&dir);
-        let safe = sanitize_name(camera_name);
-        let stamp = Local::now().format("%Y%m%d_%H%M%S_%3f");
-        let path = dir.join(format!("{safe}_{stamp}.{}", format.ext()));
+        let now = Local::now();
+        let clean_camera = sanitize_name(camera_name);
+        let date = now.format("%Y%m%d").to_string();
+        let time = now.format("%H%M%S_%3f").to_string();
+        let datetime = now.format("%Y%m%d_%H%M%S_%3f").to_string();
+        let base = template
+            .replace("{camera}", &clean_camera)
+            .replace("{date}", &date)
+            .replace("{time}", &time)
+            .replace("{datetime}", &datetime);
+        let stem = sanitize_name(&base);
+        let path = dir.join(format!("{stem}.{}", format.ext()));
 
         let mut cmd = ffmpeg_command();
         cmd.arg("-hide_banner")

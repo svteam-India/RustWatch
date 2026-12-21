@@ -151,6 +151,7 @@ pub struct RustWatchApp {
     notice: Option<(String, Instant)>,
     logo_texture: Option<TextureHandle>,
     dark_theme: bool,
+    filename_template: String,
 
     // Setup / login form
     form_user: String,
@@ -215,6 +216,12 @@ impl RustWatchApp {
             .flatten()
             .map(|v| v != "light")
             .unwrap_or(true);
+        let filename_template = db
+            .setting("filename_template")
+            .ok()
+            .flatten()
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| "{camera}_{datetime}".to_string());
         cc.egui_ctx
             .set_visuals(if dark_theme { egui::Visuals::dark() } else { egui::Visuals::light() });
         let screen = match db.user_count() {
@@ -271,6 +278,7 @@ impl RustWatchApp {
             maximize_pending: true,
             logo_texture,
             dark_theme,
+            filename_template,
             show_users: false,
             show_audit: false,
             show_gallery: false,
@@ -453,6 +461,7 @@ impl RustWatchApp {
                         self.rt.handle(),
                     );
                     stream.set_record_format(self.record_format);
+                    stream.set_filename_template(&self.filename_template);
                     let mut view = CameraView::new(stream);
                     view.ptz_url = rec.ptz_url;
                     view.schedule = self
@@ -1454,6 +1463,7 @@ impl RustWatchApp {
         let mut close = false;
         let mut export_cams = false;
         let mut import_cams = false;
+        let mut template_changed = false;
 
         egui::Window::new("Users")
             .open(&mut open)
@@ -1551,6 +1561,22 @@ impl RustWatchApp {
                         import_cams = true;
                     }
                 });
+                ui.add_space(8.0);
+                ui.label(RichText::new("Recording file name template").strong());
+                if ui
+                    .add(
+                        egui::TextEdit::singleline(&mut self.filename_template)
+                            .desired_width(f32::INFINITY),
+                    )
+                    .changed()
+                {
+                    template_changed = true;
+                }
+                ui.label(
+                    RichText::new("Tokens: {camera}, {date}, {time}, {datetime}")
+                        .small()
+                        .color(Color32::from_gray(150)),
+                );
             });
 
         if close {
@@ -1565,9 +1591,26 @@ impl RustWatchApp {
         if import_cams {
             self.import_cameras();
         }
+        if template_changed {
+            self.apply_filename_template();
+        }
         if !open {
             self.show_users = false;
             self.new_user_error = None;
+        }
+    }
+
+    fn apply_filename_template(&mut self) {
+        let t = self.filename_template.trim().to_string();
+        let t = if t.is_empty() {
+            "{camera}_{datetime}".to_string()
+        } else {
+            t
+        };
+        self.filename_template = t.clone();
+        let _ = self.db.set_setting("filename_template", &t);
+        for view in &mut self.cameras {
+            view.stream.set_filename_template(&t);
         }
     }
 
@@ -1634,6 +1677,7 @@ impl RustWatchApp {
                         self.rt.handle(),
                     );
                     stream.set_record_format(self.record_format);
+                    stream.set_filename_template(&self.filename_template);
                     let mut view = CameraView::new(stream);
                     view.ptz_url = rec.ptz_url;
                     self.cameras.push(view);
@@ -2467,6 +2511,7 @@ impl RustWatchApp {
                     self.rt.handle(),
                 );
                 stream.set_record_format(self.record_format);
+                stream.set_filename_template(&self.filename_template);
                 let mut view = CameraView::new(stream);
                 view.ptz_url = rec.ptz_url.clone();
                 self.cameras.push(view);
