@@ -68,6 +68,14 @@ pub struct CameraRecord {
     pub source: String,
 }
 
+#[derive(Debug, Clone)]
+pub struct AuditEntry {
+    pub username: String,
+    pub action: String,
+    pub detail: String,
+    pub created_at: String,
+}
+
 /// Local SQLite database handle. Used from the UI thread only.
 pub struct Database {
     conn: Connection,
@@ -95,9 +103,49 @@ impl Database {
              CREATE TABLE IF NOT EXISTS settings (
                  key   TEXT PRIMARY KEY,
                  value TEXT NOT NULL
+             );
+             CREATE TABLE IF NOT EXISTS audit_log (
+                 id         INTEGER PRIMARY KEY AUTOINCREMENT,
+                 username   TEXT NOT NULL,
+                 action     TEXT NOT NULL,
+                 detail     TEXT NOT NULL,
+                 created_at TEXT NOT NULL DEFAULT (datetime('now'))
              );",
         )?;
         Ok(Self { conn })
+    }
+
+    pub fn log_action(
+        &self,
+        username: &str,
+        action: &str,
+        detail: &str,
+    ) -> rusqlite::Result<()> {
+        self.conn.execute(
+            "INSERT INTO audit_log (username, action, detail) VALUES (?1, ?2, ?3)",
+            params![username, action, detail],
+        )?;
+        Ok(())
+    }
+
+    pub fn audit_entries(&self, limit: i64) -> rusqlite::Result<Vec<AuditEntry>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT username, action, detail, created_at FROM audit_log
+             ORDER BY id DESC LIMIT ?1",
+        )?;
+        let rows = stmt.query_map(params![limit], |row| {
+            Ok(AuditEntry {
+                username: row.get(0)?,
+                action: row.get(1)?,
+                detail: row.get(2)?,
+                created_at: row.get(3)?,
+            })
+        })?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row?);
+        }
+        Ok(out)
     }
 
     pub fn setting(&self, key: &str) -> rusqlite::Result<Option<String>> {

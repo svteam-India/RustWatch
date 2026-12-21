@@ -136,6 +136,7 @@ pub struct RustWatchApp {
 
     // Users panel (Admin only)
     show_users: bool,
+    show_audit: bool,
     new_user_name: String,
     new_user_pass: String,
     new_user_role: Role,
@@ -210,6 +211,7 @@ impl RustWatchApp {
             logo_texture,
             dark_theme,
             show_users: false,
+            show_audit: false,
             new_user_name: String::new(),
             new_user_pass: String::new(),
             new_user_role: Role::Viewer,
@@ -390,6 +392,9 @@ impl RustWatchApp {
     }
 
     fn lock_session(&mut self, msg: Option<String>) {
+        if let Some(s) = &self.session {
+            let _ = self.db.log_action(&s.user.username, "lock", "Session locked");
+        }
         // Dropping the views stops all camera workers.
         self.cameras.clear();
         self.session = None;
@@ -512,6 +517,7 @@ impl RustWatchApp {
         };
         match self.db.create_user(&username, &hash, Role::Admin) {
             Ok(user) => {
+                let _ = self.db.log_action(&user.username, "setup", "Created admin account");
                 self.set_notice(format!(
                     "Welcome, {}. You are logged in as Admin.",
                     user.username
@@ -600,14 +606,17 @@ impl RustWatchApp {
         match self.db.find_user(&username) {
             Ok(Some((user, hash))) => {
                 if auth::verify_password(&password, &hash) {
+                    let _ = self.db.log_action(&user.username, "login", "Signed in");
                     self.set_notice(format!("Signed in as {} ({})", user.username, user.role));
                     self.enter_dashboard(user);
                 } else {
+                    let _ = self.db.log_action(&username, "login_failed", "Wrong password");
                     self.form_pass.clear();
                     self.form_error = Some("Invalid username or password.".to_string());
                 }
             }
             Ok(None) => {
+                let _ = self.db.log_action(&username, "login_failed", "Unknown username");
                 self.form_pass.clear();
                 self.form_error = Some("Invalid username or password.".to_string());
             }
@@ -629,6 +638,7 @@ impl RustWatchApp {
         let mut lock = ctx.input(|i| i.modifiers.ctrl && i.key_pressed(egui::Key::L));
         let mut open_add = false;
         let mut open_users = false;
+        let mut open_audit = false;
 
         egui::TopBottomPanel::top("top_bar").show(ctx, |ui| {
             ui.add_space(4.0);
@@ -686,6 +696,9 @@ impl RustWatchApp {
                         lock = true;
                     }
                     if role.can_manage_cameras() {
+                        if ui.button("Audit").clicked() {
+                            open_audit = true;
+                        }
                         if ui.button("Users").clicked() {
                             open_users = true;
                             self.new_user_error = None;
@@ -716,6 +729,9 @@ impl RustWatchApp {
         }
         if open_users && role.can_manage_cameras() {
             self.show_users = true;
+        }
+        if open_audit && role.can_manage_cameras() {
+            self.show_audit = true;
         }
 
         // Expire old notices.
@@ -775,6 +791,7 @@ impl RustWatchApp {
         self.delete_confirm_window(ctx, role);
         self.format_help_window(ctx);
         self.users_window(ctx, role);
+        self.audit_window(ctx, role);
 
         // Keep frames, FPS counters, motion and the auto-lock timer moving.
         ctx.request_repaint_after(Duration::from_millis(16));
@@ -791,6 +808,11 @@ impl RustWatchApp {
             Some(s) => s.user.role,
             None => return,
         };
+        let actor = self
+            .session
+            .as_ref()
+            .map(|s| s.user.username.clone())
+            .unwrap_or_default();
         let mut take_snapshot = false;
         let mut toggle_rec = false;
         let mut ask_delete = false;
@@ -1069,7 +1091,10 @@ impl RustWatchApp {
             let name = self.cameras[idx].stream.source.name.clone();
             match self.cameras[idx].stream.latest_frame() {
                 Some(frame) => match camera::save_snapshot(&name, &frame) {
-                    Ok(path) => self.set_notice(format!("Snapshot saved: {}", path.display())),
+                    Ok(path) => {
+                        let _ = self.db.log_action(&actor, "snapshot", &format!("Saved snapshot for '{name}'"));
+                        self.set_notice(format!("Snapshot saved: {}", path.display()));
+                    }
                     Err(e) => self.set_notice(format!("Snapshot failed: {e}")),
                 },
                 None => self.set_notice("No frame available for snapshot."),
@@ -1079,6 +1104,11 @@ impl RustWatchApp {
             let name = self.cameras[idx].stream.source.name.clone();
             let on = !self.cameras[idx].stream.is_recording();
             self.cameras[idx].stream.set_recording(on);
+            let _ = self.db.log_action(
+                &actor,
+                if on { "recording_start" } else { "recording_stop" },
+                &format!("Recording {} for '{name}'", if on { "started" } else { "stopped" }),
+            );
             if on {
                 self.set_notice(format!(
                     "Recording started for '{name}' (.{}). Video goes to {}.",
@@ -1115,6 +1145,14 @@ impl RustWatchApp {
             let cam = self.cameras.remove(pos);
             let name = cam.stream.source.name.clone();
             drop(cam);
+            let actor = self
+                .session
+                .as_ref()
+                .map(|s| s.user.username.clone())
+                .unwrap_or_else(|| "system".to_string());
+            let _ = self
+                .db
+                .log_action(&actor, "camera_delete", &format!("Deleted camera '{name}'"));
             if let Err(e) = self.db.remove_camera(id) {
                 self.set_notice(format!("Could not delete camera from database: {e}"));
             } else {
@@ -1388,6 +1426,16 @@ impl RustWatchApp {
         };
         match self.db.create_user(&username, &hash, role) {
             Ok(user) => {
+                let actor = self
+                    .session
+                    .as_ref()
+                    .map(|s| s.user.username.clone())
+                    .unwrap_or_else(|| "system".to_string());
+                let _ = self.db.log_action(
+                    &actor,
+                    "user_create",
+                    &format!("Created {} account '{}'", user.role, user.username),
+                );
                 self.new_user_name.clear();
                 self.new_user_pass.clear();
                 self.new_user_error = None;
@@ -1573,6 +1621,14 @@ impl RustWatchApp {
                         );
                         self.cameras[pos] = CameraView::new(stream);
                     }
+                    let actor = self
+                        .session
+                        .as_ref()
+                        .map(|s| s.user.username.clone())
+                        .unwrap_or_else(|| "system".to_string());
+                    let _ = self
+                        .db
+                        .log_action(&actor, "camera_edit", &format!("Saved camera '{name}'"));
                     self.add_name.clear();
                     self.add_source.clear();
                     self.add_error = None;
@@ -1598,6 +1654,14 @@ impl RustWatchApp {
                 );
                 stream.set_record_format(self.record_format);
                 self.cameras.push(CameraView::new(stream));
+                let actor = self
+                    .session
+                    .as_ref()
+                    .map(|s| s.user.username.clone())
+                    .unwrap_or_else(|| "system".to_string());
+                let _ = self
+                    .db
+                    .log_action(&actor, "camera_add", &format!("Added camera '{}'", rec.name));
                 self.add_name.clear();
                 self.add_source.clear();
                 self.add_error = None;
@@ -1605,6 +1669,54 @@ impl RustWatchApp {
                 self.set_notice(format!("Added camera '{}'.", rec.name));
             }
             Err(e) => self.add_error = Some(format!("Database error: {e}")),
+        }
+    }
+
+    fn audit_window(&mut self, ctx: &egui::Context, role: Role) {
+        if !self.show_audit || !role.can_manage_cameras() {
+            return;
+        }
+        let mut open = true;
+        let mut close = false;
+        egui::Window::new("Audit Log")
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(true)
+            .anchor(Align2::CENTER_CENTER, [0.0, 0.0])
+            .show(ctx, |ui| {
+                ui.set_width(720.0);
+                ui.label(
+                    RichText::new("Latest 200 actions")
+                        .small()
+                        .color(Color32::from_gray(150)),
+                );
+                ui.add_space(6.0);
+                match self.db.audit_entries(200) {
+                    Ok(entries) => {
+                        egui::ScrollArea::vertical()
+                            .max_height(420.0)
+                            .show(ui, |ui| {
+                                for e in entries {
+                                    ui.horizontal(|ui| {
+                                        ui.label(RichText::new(&e.created_at).monospace().small());
+                                        ui.label(RichText::new(&e.username).strong());
+                                        ui.label(RichText::new(&e.action).color(ACCENT));
+                                        ui.label(&e.detail);
+                                    });
+                                }
+                            });
+                    }
+                    Err(e) => {
+                        ui.colored_label(MOTION_RED, format!("Could not load audit log: {e}"));
+                    }
+                }
+                ui.add_space(8.0);
+                if ui.button("Close").clicked() {
+                    close = true;
+                }
+            });
+        if !open || close {
+            self.show_audit = false;
         }
     }
 }
