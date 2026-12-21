@@ -143,7 +143,7 @@ impl CameraView {
 
 pub struct RustWatchApp {
     db: Database,
-    rt: tokio::runtime::Runtime,
+    rt: Option<tokio::runtime::Runtime>,
     screen: Screen,
     session: Option<Session>,
     layout: GridLayout,
@@ -255,7 +255,7 @@ impl RustWatchApp {
 
         Self {
             db,
-            rt,
+            rt: Some(rt),
             screen,
             session: None,
             layout: GridLayout::Two,
@@ -306,6 +306,13 @@ impl RustWatchApp {
             integrity_ok_at: None,
             integrity_dismissed: false,
         }
+    }
+
+    fn rt_handle(&self) -> &tokio::runtime::Handle {
+        self.rt
+            .as_ref()
+            .expect("Tokio runtime is available")
+            .handle()
     }
 
     fn set_notice(&mut self, msg: impl Into<String>) {
@@ -480,7 +487,7 @@ impl RustWatchApp {
                             kind: rec.kind,
                             source: rec.source,
                         },
-                        self.rt.handle(),
+                        self.rt_handle(),
                     );
                     stream.set_record_format(self.record_format);
                     stream.set_filename_template(&self.filename_template);
@@ -1721,7 +1728,7 @@ impl RustWatchApp {
                             kind: rec.kind,
                             source: rec.source,
                         },
-                        self.rt.handle(),
+                        self.rt_handle(),
                     );
                     stream.set_record_format(self.record_format);
                     stream.set_filename_template(&self.filename_template);
@@ -2519,7 +2526,7 @@ impl RustWatchApp {
                                 kind: self.add_kind,
                                 source: stored.clone(),
                             },
-                            self.rt.handle(),
+                            self.rt_handle(),
                         );
                         let mut view = CameraView::new(stream);
                         view.ptz_url = ptz_url.clone();
@@ -2555,7 +2562,7 @@ impl RustWatchApp {
                         kind: rec.kind,
                         source: rec.source,
                     },
-                    self.rt.handle(),
+                    self.rt_handle(),
                 );
                 stream.set_record_format(self.record_format);
                 stream.set_filename_template(&self.filename_template);
@@ -2626,6 +2633,17 @@ impl RustWatchApp {
             });
         if !open || close {
             self.show_audit = false;
+        }
+    }
+}
+
+impl Drop for RustWatchApp {
+    fn drop(&mut self) {
+        // Stop camera workers before the Tokio runtime drops, so the window
+        // can close at once even when streams or ffmpeg children are active.
+        self.cameras.clear();
+        if let Some(rt) = self.rt.take() {
+            rt.shutdown_timeout(Duration::from_secs(2));
         }
     }
 }

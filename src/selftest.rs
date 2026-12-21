@@ -39,7 +39,7 @@ fn test_app(db_path: &Path) -> RustWatchApp {
     };
     RustWatchApp {
         db,
-        rt,
+        rt: Some(rt),
         screen,
         session: None,
         layout: GridLayout::Two,
