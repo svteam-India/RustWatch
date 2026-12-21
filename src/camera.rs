@@ -745,6 +745,80 @@ fn save_rgb_png(path: &Path, frame: &Frame) -> Result<(), String> {
     .map_err(|e| e.to_string())
 }
 
+/// Check that a camera source can be opened. Runs on a background thread.
+pub fn start_connection_test(
+    kind: CameraKind,
+    source: String,
+) -> mpsc::Receiver<Result<String, String>> {
+    let (tx, rx) = mpsc::channel();
+    let _ = thread::Builder::new()
+        .name("rustwatch-test".into())
+        .spawn(move || {
+            let result = test_source(kind, &source);
+            let _ = tx.send(result);
+        });
+    rx
+}
+
+fn test_source(kind: CameraKind, source: &str) -> Result<String, String> {
+    match kind {
+        CameraKind::TestPattern => Ok("Built-in test pattern is ready.".to_string()),
+        CameraKind::VideoFile => {
+            if Path::new(source).is_file() {
+                Ok("Video file found.".to_string())
+            } else {
+                Err("Video file not found. Check the path.".to_string())
+            }
+        }
+        CameraKind::Rtsp => {
+            let mut cmd = ffmpeg_command();
+            cmd.arg("-hide_banner")
+                .arg("-loglevel")
+                .arg("error")
+                .arg("-rtsp_transport")
+                .arg("tcp")
+                .arg("-timeout")
+                .arg("8000000")
+                .arg("-i")
+                .arg(source)
+                .arg("-frames:v")
+                .arg("1")
+                .arg("-f")
+                .arg("null")
+                .arg("-")
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null());
+            let mut child = cmd.spawn().map_err(|e| {
+                format!("ffmpeg not found (missing ffmpeg.exe next to RustWatch.exe or on PATH: {e})")
+            })?;
+            let started = Instant::now();
+            loop {
+                match child.try_wait() {
+                    Ok(Some(status)) => {
+                        if status.success() {
+                            return Ok("Connected and received a video frame.".to_string());
+                        }
+                        let code = status.code().unwrap_or(-1);
+                        return Err(format!(
+                            "Could not connect (ffmpeg exit code {code}). Check the URL and network."
+                        ));
+                    }
+                    Ok(None) => {
+                        if started.elapsed() > Duration::from_secs(10) {
+                            let _ = child.kill();
+                            let _ = child.wait();
+                            return Err("Connection timed out after 10 seconds.".to_string());
+                        }
+                        thread::sleep(Duration::from_millis(100));
+                    }
+                    Err(e) => return Err(format!("Connection test failed: {e}")),
+                }
+            }
+        }
+    }
+}
+
 /// Save the frame as a timestamped PNG in the `snapshots/` folder of the data directory.
 pub fn save_snapshot(camera_name: &str, frame: &Frame) -> Result<PathBuf, String> {
     let dir = paths::snapshots_dir();

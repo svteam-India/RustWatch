@@ -130,6 +130,8 @@ pub struct RustWatchApp {
     add_kind: CameraKind,
     add_source: String,
     add_error: Option<String>,
+    test_rx: Option<Receiver<Result<String, String>>>,
+    test_result: Option<Result<String, String>>,
 
     // Ask the window manager once, after start-up, to fill the screen.
     maximize_pending: bool,
@@ -212,6 +214,8 @@ impl RustWatchApp {
             add_kind: CameraKind::TestPattern,
             add_source: String::new(),
             add_error: None,
+            test_rx: None,
+            test_result: None,
             maximize_pending: true,
             logo_texture,
             dark_theme,
@@ -740,6 +744,8 @@ impl RustWatchApp {
             self.show_add = true;
             self.editing_camera = None;
             self.add_error = None;
+            self.test_result = None;
+            self.test_rx = None;
         }
         if open_users && role.can_manage_cameras() {
             self.show_users = true;
@@ -1705,9 +1711,24 @@ impl RustWatchApp {
         if !self.show_add {
             return;
         }
+        if let Some(rx) = &self.test_rx {
+            match rx.try_recv() {
+                Ok(res) => {
+                    self.test_result = Some(res);
+                    self.test_rx = None;
+                }
+                Err(TryRecvError::Empty) => {
+                    ctx.request_repaint_after(Duration::from_millis(100));
+                }
+                Err(TryRecvError::Disconnected) => {
+                    self.test_rx = None;
+                }
+            }
+        }
         let mut open = true;
         let mut submit = false;
         let mut cancel = false;
+        let mut start_test = false;
         let editing = self.editing_camera.is_some();
 
         egui::Window::new(if editing { "Edit Camera" } else { "Add Camera" })
@@ -1780,6 +1801,22 @@ impl RustWatchApp {
                     }
                 }
 
+                if self.add_kind != CameraKind::TestPattern {
+                    ui.add_space(8.0);
+                    if ui.button("Test Connection").clicked() {
+                        start_test = true;
+                    }
+                }
+                if self.test_rx.is_some() {
+                    ui.label(RichText::new("Testing connection...").color(WARN_AMBER));
+                }
+                if let Some(res) = &self.test_result {
+                    match res {
+                        Ok(msg) => ui.colored_label(OK_GREEN, msg),
+                        Err(msg) => ui.colored_label(MOTION_RED, msg),
+                    };
+                }
+
                 if let Some(err) = &self.add_error {
                     ui.add_space(8.0);
                     ui.colored_label(MOTION_RED, err);
@@ -1806,6 +1843,15 @@ impl RustWatchApp {
                 });
             });
 
+        if start_test {
+            let source = self.add_source.trim().to_string();
+            if self.add_kind != CameraKind::TestPattern && source.is_empty() {
+                self.test_result = Some(Err("Enter a source URL or file path first.".to_string()));
+            } else {
+                self.test_result = None;
+                self.test_rx = Some(camera::start_connection_test(self.add_kind, source));
+            }
+        }
         if cancel {
             open = false;
         }
