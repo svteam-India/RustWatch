@@ -199,6 +199,10 @@ pub struct RustWatchApp {
     new_user_role: Role,
     new_user_error: Option<String>,
 
+    // Update check in the background
+    update_rx: Option<Receiver<Option<String>>>,
+    update_msg: Option<String>,
+
     // SHA-256 tamper check of the program files
     integrity_rx: Option<Receiver<IntegrityReport>>,
     integrity_report: Option<IntegrityReport>,
@@ -231,6 +235,7 @@ impl RustWatchApp {
 
         // Hash the program files in the background; check the result in update().
         let integrity_rx = Some(integrity::start_check(paths::program_dir()));
+        let update_rx = Some(start_update_check());
 
         // Load the logo texture for the UI screens.
         let logo_bytes = include_bytes!("../assets/RustWatch.png");
@@ -294,6 +299,8 @@ impl RustWatchApp {
             new_user_pass: String::new(),
             new_user_role: Role::Viewer,
             new_user_error: None,
+            update_rx,
+            update_msg: None,
             integrity_rx,
             integrity_report: None,
             integrity_ok_at: None,
@@ -308,6 +315,21 @@ impl RustWatchApp {
     // -----------------------------------------------------------------------
     // SHA-256 tamper check
     // -----------------------------------------------------------------------
+
+    fn poll_update(&mut self, ctx: &egui::Context) {
+        let Some(rx) = self.update_rx.take() else {
+            return;
+        };
+        match rx.try_recv() {
+            Ok(Some(msg)) => self.update_msg = Some(msg),
+            Ok(None) => {}
+            Err(TryRecvError::Empty) => {
+                self.update_rx = Some(rx);
+                ctx.request_repaint_after(Duration::from_millis(500));
+            }
+            Err(TryRecvError::Disconnected) => {}
+        }
+    }
 
     fn poll_integrity(&mut self, ctx: &egui::Context) {
         let Some(rx) = self.integrity_rx.take() else {
@@ -731,6 +753,8 @@ impl RustWatchApp {
         let mut open_gallery = false;
         let mut open_recordings = false;
         let mut open_health = false;
+        let mut dismiss_update = false;
+        let mut open_release = false;
 
         egui::TopBottomPanel::top("top_bar").show(ctx, |ui| {
             ui.add_space(4.0);
@@ -862,6 +886,29 @@ impl RustWatchApp {
                 ui.label(RichText::new(msg).color(OK_GREEN));
                 ui.add_space(3.0);
             });
+        }
+        if let Some(msg) = self.update_msg.clone() {
+            egui::TopBottomPanel::bottom("update_bar").show(ctx, |ui| {
+                ui.add_space(4.0);
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new(msg).color(WARN_AMBER).strong());
+                    if ui.button("Open Release Page").clicked() {
+                        open_release = true;
+                    }
+                    if ui.button("Dismiss").clicked() {
+                        dismiss_update = true;
+                    }
+                });
+                ui.add_space(4.0);
+            });
+        }
+        if open_release {
+            let _ = open_with_default(std::path::Path::new(
+                "https://github.com/svteam-India/RustWatch/releases/latest",
+            ));
+        }
+        if dismiss_update {
+            self.update_msg = None;
         }
 
         egui::CentralPanel::default().show(ctx, |ui| {
@@ -2589,6 +2636,7 @@ impl eframe::App for RustWatchApp {
             self.maximize_pending = false;
             ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(true));
         }
+        self.poll_update(ctx);
         self.poll_integrity(ctx);
         match self.screen {
             Screen::Setup => self.ui_setup(ctx),
@@ -2659,6 +2707,78 @@ fn send_ptz(url: &str, action: &str) -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+fn start_update_check() -> Receiver<Option<String>> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    let _ = std::thread::Builder::new()
+        .name("rustwatch-update".into())
+        .spawn(move || {
+            let result = fetch_latest_release().and_then(|tag| {
+                let current = env!("CARGO_PKG_VERSION");
+                if version_is_newer(&tag, current) {
+                    Some(format!(
+                        "New RustWatch release available: {tag} (you have v{current})"
+                    ))
+                } else {
+                    None
+                }
+            });
+            let _ = tx.send(result);
+        });
+    rx
+}
+
+fn fetch_latest_release() -> Option<String> {
+    let out = std::process::Command::new("curl")
+        .args([
+            "-s",
+            "-L",
+            "--max-time",
+            "8",
+            "-H",
+            "User-Agent: RustWatch",
+            "https://api.github.com/repos/svteam-India/RustWatch/releases?per_page=1",
+        ])
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let body = String::from_utf8_lossy(&out.stdout);
+    let key = "\"tag_name\":";
+    let start = body.find(key)? + key.len();
+    let rest = body[start..].trim_start();
+    let rest = rest.strip_prefix('"')?;
+    let end = rest.find('"')?;
+    Some(rest[..end].to_string())
+}
+
+fn version_is_newer(tag: &str, current: &str) -> bool {
+    fn parse(s: &str) -> (u32, u32, u32, Option<String>) {
+        let s = s.trim().trim_start_matches('v');
+        let (core, pre) = match s.split_once('-') {
+            Some((c, p)) => (c, Some(p.to_string())),
+            None => (s, None),
+        };
+        let mut nums = core.split('.').map(|x| x.parse::<u32>().unwrap_or(0));
+        (
+            nums.next().unwrap_or(0),
+            nums.next().unwrap_or(0),
+            nums.next().unwrap_or(0),
+            pre,
+        )
+    }
+    let a = parse(tag);
+    let b = parse(current);
+    if (a.0, a.1, a.2) != (b.0, b.1, b.2) {
+        return (a.0, a.1, a.2) > (b.0, b.1, b.2);
+    }
+    match (&a.3, &b.3) {
+        (_, None) => false,
+        (None, Some(_)) => true,
+        (Some(x), Some(y)) => x > y,
+    }
 }
 
 fn send_motion_alert(camera_name: &str) {
