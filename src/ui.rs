@@ -71,10 +71,15 @@ struct CameraView {
     prev_gray: Option<Vec<u8>>,
     diff: f32,
     last_motion: Option<Instant>,
+    started_at: Instant,
+    prev_status: StreamStatus,
+    reconnects: u32,
+    last_error: Option<String>,
 }
 
 impl CameraView {
     fn new(stream: CameraStream) -> Self {
+        let prev_status = stream.status();
         Self {
             stream,
             texture: None,
@@ -87,7 +92,26 @@ impl CameraView {
             prev_gray: None,
             diff: 0.0,
             last_motion: None,
+            started_at: Instant::now(),
+            prev_status,
+            reconnects: 0,
+            last_error: None,
         }
+    }
+
+    fn observe_status(&mut self, status: &StreamStatus) {
+        let was_up = matches!(self.prev_status, StreamStatus::Connected);
+        let now_down = matches!(
+            status,
+            StreamStatus::Connecting | StreamStatus::Reconnecting(_) | StreamStatus::Error(_)
+        );
+        if was_up && now_down {
+            self.reconnects += 1;
+        }
+        if !status.detail().is_empty() {
+            self.last_error = Some(status.detail().to_string());
+        }
+        self.prev_status = status.clone();
     }
 
     fn motion_active(&self) -> bool {
@@ -141,6 +165,7 @@ pub struct RustWatchApp {
     show_audit: bool,
     show_gallery: bool,
     show_recordings: bool,
+    show_health: bool,
     recording_files: Vec<std::path::PathBuf>,
     recordings_error: Option<String>,
     gallery_files: Vec<std::path::PathBuf>,
@@ -226,6 +251,7 @@ impl RustWatchApp {
             show_audit: false,
             show_gallery: false,
             show_recordings: false,
+            show_health: false,
             recording_files: Vec::new(),
             recordings_error: None,
             gallery_files: Vec::new(),
@@ -661,6 +687,7 @@ impl RustWatchApp {
         let mut open_audit = false;
         let mut open_gallery = false;
         let mut open_recordings = false;
+        let mut open_health = false;
 
         egui::TopBottomPanel::top("top_bar").show(ctx, |ui| {
             ui.add_space(4.0);
@@ -699,6 +726,9 @@ impl RustWatchApp {
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     if ui.button("Recordings").clicked() {
                         open_recordings = true;
+                    }
+                    if ui.button("Health").clicked() {
+                        open_health = true;
                     }
                     if ui.button("Snapshots").clicked() {
                         open_gallery = true;
@@ -771,6 +801,9 @@ impl RustWatchApp {
             self.refresh_recordings();
             self.show_recordings = true;
         }
+        if open_health {
+            self.show_health = true;
+        }
 
         // Expire old notices.
         if let Some((_, t)) = &self.notice {
@@ -832,6 +865,7 @@ impl RustWatchApp {
         self.audit_window(ctx, role);
         self.gallery_window(ctx);
         self.recordings_window(ctx);
+        self.health_window(ctx);
 
         // Keep frames, FPS counters, motion and the auto-lock timer moving.
         ctx.request_repaint_after(Duration::from_millis(16));
@@ -939,6 +973,7 @@ impl RustWatchApp {
                     let name = self.cameras[idx].stream.source.name.clone();
                     let raw_source = self.cameras[idx].stream.source.source.clone();
                     let status = self.cameras[idx].stream.status();
+                    self.cameras[idx].observe_status(&status);
                     let fps = self.cameras[idx].fps;
 
                     ui.horizontal(|ui| {
@@ -1762,6 +1797,67 @@ impl RustWatchApp {
         }
         if !open || close {
             self.show_recordings = false;
+        }
+    }
+
+    fn health_window(&mut self, ctx: &egui::Context) {
+        if !self.show_health {
+            return;
+        }
+        let rows: Vec<(String, String, u64, u32, String)> = self
+            .cameras
+            .iter()
+            .map(|v| {
+                let st = v.stream.status();
+                (
+                    v.stream.source.name.clone(),
+                    format!("{}{}", st.label(), if st.detail().is_empty() { String::new() } else { format!(": {}", st.detail()) }),
+                    v.started_at.elapsed().as_secs(),
+                    v.reconnects,
+                    v.last_error.clone().unwrap_or_else(|| "none".to_string()),
+                )
+            })
+            .collect();
+        let mut open = true;
+        let mut close = false;
+        egui::Window::new("Camera Health")
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(true)
+            .anchor(Align2::CENTER_CENTER, [0.0, 0.0])
+            .show(ctx, |ui| {
+                ui.set_width(760.0);
+                if rows.is_empty() {
+                    ui.label("No cameras configured.");
+                }
+                egui::ScrollArea::vertical()
+                    .id_salt("health_list")
+                    .max_height(400.0)
+                    .show(ui, |ui| {
+                        for (name, status, uptime, reconnects, last_error) in &rows {
+                            ui.horizontal(|ui| {
+                                ui.label(RichText::new(name).strong());
+                                ui.label(status);
+                            });
+                            ui.label(
+                                RichText::new(format!(
+                                    "Uptime: {}s   Reconnects: {}   Last error: {}",
+                                    uptime, reconnects, last_error
+                                ))
+                                .small()
+                                .color(Color32::from_gray(160)),
+                            );
+                            ui.add_space(4.0);
+                            ui.separator();
+                        }
+                    });
+                ui.add_space(8.0);
+                if ui.button("Close").clicked() {
+                    close = true;
+                }
+            });
+        if !open || close {
+            self.show_health = false;
         }
     }
 
