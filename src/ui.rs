@@ -74,6 +74,7 @@ struct CameraView {
     prev_gray: Option<Vec<u8>>,
     diff: f32,
     last_motion: Option<Instant>,
+    last_alert: Option<Instant>,
     started_at: Instant,
     prev_status: StreamStatus,
     reconnects: u32,
@@ -97,6 +98,7 @@ impl CameraView {
             prev_gray: None,
             diff: 0.0,
             last_motion: None,
+            last_alert: None,
             started_at: Instant::now(),
             prev_status,
             reconnects: 0,
@@ -937,6 +939,15 @@ impl RustWatchApp {
                         view.diff = score;
                         if score > view.threshold {
                             view.last_motion = Some(Instant::now());
+                            let alert_due = view
+                                .last_alert
+                                .map(|t| t.elapsed().as_secs() >= 10)
+                                .unwrap_or(true);
+                            if alert_due {
+                                view.last_alert = Some(Instant::now());
+                                let name = view.stream.source.name.clone();
+                                send_motion_alert(&name);
+                            }
                         }
                     } else {
                         view.diff = 0.0;
@@ -2385,6 +2396,18 @@ fn form_field(
             .desired_width(f32::INFINITY)
             .hint_text(label),
     )
+}
+
+fn send_motion_alert(camera_name: &str) {
+    let name = camera_name.to_string();
+    let _ = std::thread::Builder::new()
+        .name("rustwatch-notify".into())
+        .spawn(move || {
+            let _ = notify_rust::Notification::new()
+                .summary("RustWatch motion alert")
+                .body(&format!("Motion detected on '{name}'"))
+                .show();
+        });
 }
 
 fn open_with_default(path: &std::path::Path) -> Result<(), String> {
