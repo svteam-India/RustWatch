@@ -8,7 +8,7 @@
 //! camera and no ffmpeg.
 
 use crate::paths;
-use chrono::Local;
+use chrono::{Datelike, Local, Timelike};
 use std::io::{BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -18,6 +18,71 @@ use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
 use tokio::sync::watch;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Schedule {
+    pub enabled: bool,
+    pub start_hour: u32,
+    pub end_hour: u32,
+    /// Bit 0 = Monday, ..., bit 6 = Sunday. 0 means every day.
+    pub days: u8,
+}
+
+impl Default for Schedule {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            start_hour: 8,
+            end_hour: 18,
+            days: 0x7F,
+        }
+    }
+}
+
+impl Schedule {
+    pub fn is_active(&self, now: chrono::DateTime<Local>) -> bool {
+        if !self.enabled {
+            return true;
+        }
+        let day_bit = 1u8 << now.weekday().num_days_from_monday();
+        if self.days != 0 && (self.days & day_bit) == 0 {
+            return false;
+        }
+        let h = now.hour();
+        if self.start_hour == self.end_hour {
+            return true;
+        }
+        if self.start_hour < self.end_hour {
+            h >= self.start_hour && h < self.end_hour
+        } else {
+            h >= self.start_hour || h < self.end_hour
+        }
+    }
+
+    pub fn encode(self) -> String {
+        format!(
+            "{};{};{};{}",
+            if self.enabled { 1 } else { 0 },
+            self.start_hour,
+            self.end_hour,
+            self.days
+        )
+    }
+
+    pub fn decode(s: &str) -> Option<Self> {
+        let mut p = s.split(';');
+        let enabled = p.next()? == "1";
+        let start_hour = p.next()?.parse().ok()?;
+        let end_hour = p.next()?.parse().ok()?;
+        let days = p.next()?.parse().ok()?;
+        Some(Self {
+            enabled,
+            start_hour,
+            end_hour,
+            days,
+        })
+    }
+}
 
 pub const FRAME_W: usize = 640;
 pub const FRAME_H: usize = 360;
@@ -173,6 +238,7 @@ pub struct CameraStream {
     status: watch::Receiver<StreamStatus>,
     recording: Arc<AtomicBool>,
     record_format: Arc<AtomicU8>,
+    schedule: Arc<std::sync::Mutex<Schedule>>,
     stop: Arc<AtomicBool>,
 }
 
@@ -183,11 +249,13 @@ impl CameraStream {
         let (tx_status, rx_status) = watch::channel(StreamStatus::Connecting);
         let recording = Arc::new(AtomicBool::new(false));
         let record_format = Arc::new(AtomicU8::new(RecordFormat::Mkv as u8));
+        let schedule = Arc::new(std::sync::Mutex::new(Schedule::default()));
         let stop = Arc::new(AtomicBool::new(false));
 
         let worker_source = source.clone();
         let worker_recording = recording.clone();
         let worker_format = record_format.clone();
+        let worker_schedule = schedule.clone();
         let worker_stop = stop.clone();
         rt.spawn(async move {
             run_camera(
@@ -196,6 +264,7 @@ impl CameraStream {
                 tx_status,
                 worker_recording,
                 worker_format,
+                worker_schedule,
                 worker_stop,
             )
             .await;
@@ -207,6 +276,7 @@ impl CameraStream {
             status: rx_status,
             recording,
             record_format,
+            schedule,
             stop,
         }
     }
@@ -232,6 +302,19 @@ impl CameraStream {
         self.record_format.store(format as u8, Ordering::Relaxed);
     }
 
+    pub fn set_schedule(&self, schedule: Schedule) {
+        if let Ok(mut guard) = self.schedule.lock() {
+            *guard = schedule;
+        }
+    }
+
+    pub fn schedule(&self) -> Schedule {
+        self.schedule
+            .lock()
+            .map(|g| *g)
+            .unwrap_or_default()
+    }
+
     #[cfg(test)]
     pub fn record_format(&self) -> RecordFormat {
         RecordFormat::from_u8(self.record_format.load(Ordering::Relaxed))
@@ -249,12 +332,20 @@ impl Drop for CameraStream {
 // Worker
 // ---------------------------------------------------------------------------
 
+fn schedule_allows(schedule: &Arc<std::sync::Mutex<Schedule>>) -> bool {
+    schedule
+        .lock()
+        .map(|s| s.is_active(Local::now()))
+        .unwrap_or(true)
+}
+
 async fn run_camera(
     source: CameraSource,
     tx_frames: watch::Sender<Option<Arc<Frame>>>,
     tx_status: watch::Sender<StreamStatus>,
     recording: Arc<AtomicBool>,
     record_format: Arc<AtomicU8>,
+    schedule: Arc<std::sync::Mutex<Schedule>>,
     stop: Arc<AtomicBool>,
 ) {
     match source.kind {
@@ -265,6 +356,7 @@ async fn run_camera(
                 tx_status,
                 recording,
                 record_format,
+                schedule,
                 stop,
             )
             .await
@@ -276,6 +368,7 @@ async fn run_camera(
                 tx_status,
                 recording,
                 record_format,
+                schedule,
                 stop,
             )
             .await
@@ -289,6 +382,7 @@ async fn run_test_pattern(
     tx_status: watch::Sender<StreamStatus>,
     recording: Arc<AtomicBool>,
     record_format: Arc<AtomicU8>,
+    schedule: Arc<std::sync::Mutex<Schedule>>,
     stop: Arc<AtomicBool>,
 ) {
     tx_status.send_replace(StreamStatus::Connected);
@@ -308,7 +402,7 @@ async fn run_test_pattern(
         let frame = Arc::new(generate_test_pattern(seq, t));
         let format = RecordFormat::from_u8(record_format.load(Ordering::Relaxed));
         recorder.push(
-            recording.load(Ordering::Relaxed),
+            recording.load(Ordering::Relaxed) && schedule_allows(&schedule),
             &source.name,
             format,
             &frame,
@@ -324,6 +418,7 @@ async fn run_ffmpeg_loop(
     tx_status: watch::Sender<StreamStatus>,
     recording: Arc<AtomicBool>,
     record_format: Arc<AtomicU8>,
+    schedule: Arc<std::sync::Mutex<Schedule>>,
     stop: Arc<AtomicBool>,
 ) {
     // RTSP: start with UDP (the RTSP default). If that gives no video, the
@@ -342,6 +437,7 @@ async fn run_ffmpeg_loop(
         let tx_s = tx_status.clone();
         let rec = recording.clone();
         let fmt = record_format.clone();
+        let sched = schedule.clone();
         let st = stop.clone();
         let udp = rtsp_udp;
         let delivered = Arc::new(AtomicBool::new(false));
@@ -349,7 +445,7 @@ async fn run_ffmpeg_loop(
 
         // ffmpeg uses a blocking child process and blocking pipe reads.
         let result = tokio::task::spawn_blocking(move || {
-            ffmpeg_reader(&src, &tx_f, &tx_s, &rec, &fmt, &st, udp, &delivered_worker)
+            ffmpeg_reader(&src, &tx_f, &tx_s, &rec, &fmt, &sched, &st, udp, &delivered_worker)
         })
         .await;
 
@@ -422,6 +518,7 @@ fn ffmpeg_reader(
     tx_status: &watch::Sender<StreamStatus>,
     recording: &Arc<AtomicBool>,
     record_format: &Arc<AtomicU8>,
+    schedule: &Arc<std::sync::Mutex<Schedule>>,
     stop: &Arc<AtomicBool>,
     rtsp_udp: bool,
     delivered: &Arc<AtomicBool>,
@@ -572,7 +669,7 @@ fn ffmpeg_reader(
                 });
                 let format = RecordFormat::from_u8(record_format.load(Ordering::Relaxed));
                 recorder.push(
-                    recording.load(Ordering::Relaxed),
+                    recording.load(Ordering::Relaxed) && schedule_allows(schedule),
                     &source.name,
                     format,
                     &frame,
