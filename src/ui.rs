@@ -108,6 +108,7 @@ pub struct RustWatchApp {
     cameras: Vec<CameraView>,
     notice: Option<(String, Instant)>,
     logo_texture: Option<TextureHandle>,
+    dark_theme: bool,
 
     // Setup / login form
     form_user: String,
@@ -150,9 +151,15 @@ pub struct RustWatchApp {
 
 impl RustWatchApp {
     pub fn new(cc: &eframe::CreationContext<'_>, rt: tokio::runtime::Runtime) -> Self {
-        cc.egui_ctx.set_visuals(egui::Visuals::dark());
-
         let db = Database::open(paths::db_path()).expect("could not open rustwatch.db");
+        let dark_theme = db
+            .setting("theme")
+            .ok()
+            .flatten()
+            .map(|v| v != "light")
+            .unwrap_or(true);
+        cc.egui_ctx
+            .set_visuals(if dark_theme { egui::Visuals::dark() } else { egui::Visuals::light() });
         let screen = match db.user_count() {
             Ok(0) => Screen::Setup,
             _ => Screen::Login,
@@ -201,6 +208,7 @@ impl RustWatchApp {
             add_error: None,
             maximize_pending: true,
             logo_texture,
+            dark_theme,
             show_users: false,
             new_user_name: String::new(),
             new_user_pass: String::new(),
@@ -657,6 +665,19 @@ impl RustWatchApp {
                     }
                 }
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    let theme_label = if self.dark_theme { "Light Theme" } else { "Dark Theme" };
+                    if ui.button(theme_label).clicked() {
+                        self.dark_theme = !self.dark_theme;
+                        ctx.set_visuals(if self.dark_theme {
+                            egui::Visuals::dark()
+                        } else {
+                            egui::Visuals::light()
+                        });
+                        let _ = self.db.set_setting(
+                            "theme",
+                            if self.dark_theme { "dark" } else { "light" },
+                        );
+                    }
                     if ui
                         .button("Lock Screen")
                         .on_hover_text("Shortcut: Ctrl+L")
