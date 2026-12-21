@@ -618,7 +618,7 @@ impl RustWatchApp {
         };
 
         let mut layout = self.layout;
-        let mut lock = false;
+        let mut lock = ctx.input(|i| i.modifiers.ctrl && i.key_pressed(egui::Key::L));
         let mut open_add = false;
         let mut open_users = false;
 
@@ -657,7 +657,11 @@ impl RustWatchApp {
                     }
                 }
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if ui.button("Lock Screen").clicked() {
+                    if ui
+                        .button("Lock Screen")
+                        .on_hover_text("Shortcut: Ctrl+L")
+                        .clicked()
+                    {
                         lock = true;
                     }
                     if role.can_manage_cameras() {
