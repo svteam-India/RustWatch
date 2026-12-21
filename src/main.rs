@@ -8,6 +8,7 @@
 mod auth;
 mod camera;
 mod db;
+mod discovery;
 mod integrity;
 mod paths;
 mod ui;

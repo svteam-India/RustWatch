@@ -11,6 +11,7 @@ use eframe::egui::{
 use crate::auth;
 use crate::camera::{self, CameraKind, CameraSource, CameraStream, RecordFormat, StreamStatus};
 use crate::db::{Database, Role, User};
+use crate::discovery;
 use crate::integrity::{self, FileCheck, IntegrityReport};
 use crate::paths;
 
@@ -160,6 +161,8 @@ pub struct RustWatchApp {
     add_error: Option<String>,
     test_rx: Option<Receiver<Result<String, String>>>,
     test_result: Option<Result<String, String>>,
+    discover_rx: Option<Receiver<Vec<String>>>,
+    discovered: Vec<String>,
 
     // Ask the window manager once, after start-up, to fill the screen.
     maximize_pending: bool,
@@ -248,6 +251,8 @@ impl RustWatchApp {
             add_error: None,
             test_rx: None,
             test_result: None,
+            discover_rx: None,
+            discovered: Vec::new(),
             maximize_pending: true,
             logo_texture,
             dark_theme,
@@ -790,6 +795,8 @@ impl RustWatchApp {
             self.add_error = None;
             self.test_result = None;
             self.test_rx = None;
+            self.discovered.clear();
+            self.discover_rx = None;
         }
         if open_users && role.can_manage_cameras() {
             self.show_users = true;
@@ -2002,6 +2009,20 @@ impl RustWatchApp {
         if !self.show_add {
             return;
         }
+        if let Some(rx) = &self.discover_rx {
+            match rx.try_recv() {
+                Ok(list) => {
+                    self.discovered = list;
+                    self.discover_rx = None;
+                }
+                Err(TryRecvError::Empty) => {
+                    ctx.request_repaint_after(Duration::from_millis(150));
+                }
+                Err(TryRecvError::Disconnected) => {
+                    self.discover_rx = None;
+                }
+            }
+        }
         if let Some(rx) = &self.test_rx {
             match rx.try_recv() {
                 Ok(res) => {
@@ -2020,6 +2041,8 @@ impl RustWatchApp {
         let mut submit = false;
         let mut cancel = false;
         let mut start_test = false;
+        let mut start_discover = false;
+        let mut use_url: Option<String> = None;
         let editing = self.editing_camera.is_some();
 
         egui::Window::new(if editing { "Edit Camera" } else { "Add Camera" })
@@ -2074,6 +2097,21 @@ impl RustWatchApp {
                             .small()
                             .color(Color32::from_gray(150)),
                         );
+                        ui.add_space(6.0);
+                        if ui.button("Discover Cameras").clicked() {
+                            start_discover = true;
+                        }
+                        if self.discover_rx.is_some() {
+                            ui.label(RichText::new("Scanning local network...").color(WARN_AMBER));
+                        }
+                        for url in &self.discovered {
+                            ui.horizontal(|ui| {
+                                ui.label(url);
+                                if ui.button("Use").clicked() {
+                                    use_url = Some(url.clone());
+                                }
+                            });
+                        }
                     }
                     CameraKind::VideoFile => {
                         ui.label("Video file path");
@@ -2134,6 +2172,13 @@ impl RustWatchApp {
                 });
             });
 
+        if start_discover {
+            self.discovered.clear();
+            self.discover_rx = Some(discovery::start_scan());
+        }
+        if let Some(url) = use_url {
+            self.add_source = url;
+        }
         if start_test {
             let source = self.add_source.trim().to_string();
             if self.add_kind != CameraKind::TestPattern && source.is_empty() {
