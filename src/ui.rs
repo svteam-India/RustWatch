@@ -1295,6 +1295,8 @@ impl RustWatchApp {
         let mut open = true;
         let mut submit = false;
         let mut close = false;
+        let mut export_cams = false;
+        let mut import_cams = false;
 
         egui::Window::new("Users")
             .open(&mut open)
@@ -1374,6 +1376,24 @@ impl RustWatchApp {
                 if ui.input(|i| i.key_pressed(egui::Key::Enter)) {
                     submit = true;
                 }
+
+                ui.add_space(10.0);
+                ui.separator();
+                ui.add_space(6.0);
+                ui.label(RichText::new("Backup cameras").strong());
+                ui.label(
+                    RichText::new("Export or import the camera list as a text file in the data folder.")
+                        .small()
+                        .color(Color32::from_gray(150)),
+                );
+                ui.horizontal(|ui| {
+                    if ui.button("Export Cameras").clicked() {
+                        export_cams = true;
+                    }
+                    if ui.button("Import Cameras").clicked() {
+                        import_cams = true;
+                    }
+                });
             });
 
         if close {
@@ -1382,10 +1402,91 @@ impl RustWatchApp {
         if submit {
             self.try_add_user();
         }
+        if export_cams {
+            self.export_cameras();
+        }
+        if import_cams {
+            self.import_cameras();
+        }
         if !open {
             self.show_users = false;
             self.new_user_error = None;
         }
+    }
+
+    fn export_cameras(&mut self) {
+        let path = paths::data_dir().join("rustwatch_cameras.txt");
+        match self.db.cameras() {
+            Ok(list) => {
+                let mut text = String::from("# RustWatch cameras v1\n");
+                for c in &list {
+                    let clean = |s: &str| s.replace(['\t', '\r', '\n'], " ");
+                    text.push_str(&format!(
+                        "{}\t{}\t{}\n",
+                        clean(&c.name),
+                        c.kind.as_str(),
+                        clean(&c.source)
+                    ));
+                }
+                match std::fs::write(&path, text) {
+                    Ok(()) => self.set_notice(format!("Cameras exported to {}", path.display())),
+                    Err(e) => self.set_notice(format!("Export failed: {e}")),
+                }
+            }
+            Err(e) => self.set_notice(format!("Could not read cameras: {e}")),
+        }
+    }
+
+    fn import_cameras(&mut self) {
+        let path = paths::data_dir().join("rustwatch_cameras.txt");
+        let text = match std::fs::read_to_string(&path) {
+            Ok(t) => t,
+            Err(e) => {
+                self.set_notice(format!("Import failed: could not read {} ({e})", path.display()));
+                return;
+            }
+        };
+        let mut added = 0usize;
+        for line in text.lines() {
+            let line = line.trim_end();
+            if line.trim().is_empty() || line.starts_with('#') {
+                continue;
+            }
+            let mut parts = line.splitn(3, '\t');
+            let (Some(name), Some(kind), Some(source)) = (parts.next(), parts.next(), parts.next())
+            else {
+                continue;
+            };
+            let Some(kind) = CameraKind::from_str(kind) else {
+                continue;
+            };
+            let source = if kind == CameraKind::TestPattern && source.is_empty() {
+                format!("test-pattern://{name}")
+            } else {
+                source.to_string()
+            };
+            match self.db.add_camera(name, kind, &source) {
+                Ok(rec) => {
+                    let stream = CameraStream::spawn(
+                        CameraSource {
+                            id: rec.id,
+                            name: rec.name.clone(),
+                            kind: rec.kind,
+                            source: rec.source,
+                        },
+                        self.rt.handle(),
+                    );
+                    stream.set_record_format(self.record_format);
+                    self.cameras.push(CameraView::new(stream));
+                    added += 1;
+                }
+                Err(e) => {
+                    self.set_notice(format!("Import failed for '{name}': {e}"));
+                    return;
+                }
+            }
+        }
+        self.set_notice(format!("Imported {added} camera(s) from {}", path.display()));
     }
 
     fn try_add_user(&mut self) {
