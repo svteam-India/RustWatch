@@ -662,6 +662,7 @@ impl Recorder {
     fn start(&mut self, camera_name: &str, format: RecordFormat) -> Result<(), String> {
         let dir = paths::recordings_dir();
         std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+        cleanup_old_recordings(&dir);
         let safe = sanitize_name(camera_name);
         let stamp = Local::now().format("%Y%m%d_%H%M%S_%3f");
         let path = dir.join(format!("{safe}_{stamp}.{}", format.ext()));
@@ -718,6 +719,34 @@ impl Recorder {
 impl Drop for Recorder {
     fn drop(&mut self) {
         self.finish();
+    }
+}
+
+/// Delete the oldest recordings when free disk space is low.
+fn cleanup_old_recordings(dir: &Path) {
+    const MIN_FREE: u64 = 1024 * 1024 * 1024;
+    const TARGET_FREE: u64 = 1536 * 1024 * 1024;
+    let is_low = fs2::available_space(dir).map(|free| free < MIN_FREE).unwrap_or(false);
+    if !is_low {
+        return;
+    }
+    let mut files: Vec<(std::time::SystemTime, PathBuf)> = std::fs::read_dir(dir)
+        .map(|rd| {
+            rd.filter_map(|e| e.ok().map(|e| e.path()))
+                .filter(|p| p.is_file())
+                .filter_map(|p| {
+                    let modified = std::fs::metadata(&p).and_then(|m| m.modified()).ok()?;
+                    Some((modified, p))
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    files.sort_by_key(|(t, _)| *t);
+    for (_, path) in files {
+        if fs2::available_space(dir).map(|f| f >= TARGET_FREE).unwrap_or(true) {
+            break;
+        }
+        let _ = std::fs::remove_file(path);
     }
 }
 
