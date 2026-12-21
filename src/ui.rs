@@ -140,6 +140,9 @@ pub struct RustWatchApp {
     show_users: bool,
     show_audit: bool,
     show_gallery: bool,
+    show_recordings: bool,
+    recording_files: Vec<std::path::PathBuf>,
+    recordings_error: Option<String>,
     gallery_files: Vec<std::path::PathBuf>,
     gallery_selected: Option<std::path::PathBuf>,
     gallery_texture: Option<TextureHandle>,
@@ -222,6 +225,9 @@ impl RustWatchApp {
             show_users: false,
             show_audit: false,
             show_gallery: false,
+            show_recordings: false,
+            recording_files: Vec::new(),
+            recordings_error: None,
             gallery_files: Vec::new(),
             gallery_selected: None,
             gallery_texture: None,
@@ -654,6 +660,7 @@ impl RustWatchApp {
         let mut open_users = false;
         let mut open_audit = false;
         let mut open_gallery = false;
+        let mut open_recordings = false;
 
         egui::TopBottomPanel::top("top_bar").show(ctx, |ui| {
             ui.add_space(4.0);
@@ -690,6 +697,9 @@ impl RustWatchApp {
                     }
                 }
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if ui.button("Recordings").clicked() {
+                        open_recordings = true;
+                    }
                     if ui.button("Snapshots").clicked() {
                         open_gallery = true;
                     }
@@ -757,6 +767,10 @@ impl RustWatchApp {
             self.refresh_gallery();
             self.show_gallery = true;
         }
+        if open_recordings {
+            self.refresh_recordings();
+            self.show_recordings = true;
+        }
 
         // Expire old notices.
         if let Some((_, t)) = &self.notice {
@@ -817,6 +831,7 @@ impl RustWatchApp {
         self.users_window(ctx, role);
         self.audit_window(ctx, role);
         self.gallery_window(ctx);
+        self.recordings_window(ctx);
 
         // Keep frames, FPS counters, motion and the auto-lock timer moving.
         ctx.request_repaint_after(Duration::from_millis(16));
@@ -1643,6 +1658,113 @@ impl RustWatchApp {
         }
     }
 
+    fn refresh_recordings(&mut self) {
+        self.recordings_error = None;
+        let dir = paths::recordings_dir();
+        let mut files: Vec<std::path::PathBuf> = std::fs::read_dir(&dir)
+            .map(|rd| {
+                rd.filter_map(|e| e.ok().map(|e| e.path()))
+                    .filter(|p| p.is_file())
+                    .collect()
+            })
+            .unwrap_or_default();
+        files.sort_by_key(|p| {
+            std::fs::metadata(p)
+                .and_then(|m| m.modified())
+                .ok()
+        });
+        files.reverse();
+        self.recording_files = files;
+    }
+
+    fn recordings_window(&mut self, ctx: &egui::Context) {
+        if !self.show_recordings {
+            return;
+        }
+        let mut open = true;
+        let mut close = false;
+        let mut refresh = false;
+        let mut play: Option<std::path::PathBuf> = None;
+        let mut open_folder = false;
+        egui::Window::new("Recordings")
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(true)
+            .anchor(Align2::CENTER_CENTER, [0.0, 0.0])
+            .show(ctx, |ui| {
+                ui.set_width(720.0);
+                ui.horizontal(|ui| {
+                    if ui.button("Refresh").clicked() {
+                        refresh = true;
+                    }
+                    if ui.button("Open Folder").clicked() {
+                        open_folder = true;
+                    }
+                    if ui.button("Close").clicked() {
+                        close = true;
+                    }
+                    ui.label(
+                        RichText::new(format!("{} file(s)", self.recording_files.len()))
+                            .small()
+                            .color(Color32::from_gray(150)),
+                    );
+                });
+                ui.add_space(6.0);
+                ui.separator();
+                ui.add_space(6.0);
+                if let Some(err) = &self.recordings_error {
+                    ui.colored_label(MOTION_RED, err);
+                }
+                egui::ScrollArea::vertical()
+                    .id_salt("recordings_list")
+                    .max_height(400.0)
+                    .show(ui, |ui| {
+                        if self.recording_files.is_empty() {
+                            ui.label("No recordings found yet.");
+                        }
+                        for path in &self.recording_files {
+                            let name = path
+                                .file_name()
+                                .and_then(|n| n.to_str())
+                                .unwrap_or("recording");
+                            let size = std::fs::metadata(path)
+                                .map(|m| format!("{:.1} MB", m.len() as f64 / (1024.0 * 1024.0)))
+                                .unwrap_or_default();
+                            ui.horizontal(|ui| {
+                                ui.label(name);
+                                ui.label(
+                                    RichText::new(size)
+                                        .small()
+                                        .color(Color32::from_gray(150)),
+                                );
+                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                    if ui.button("Play").clicked() {
+                                        play = Some(path.clone());
+                                    }
+                                });
+                            });
+                            ui.separator();
+                        }
+                    });
+            });
+        if refresh {
+            self.refresh_recordings();
+        }
+        if open_folder {
+            if let Err(e) = open_with_default(&paths::recordings_dir()) {
+                self.recordings_error = Some(e);
+            }
+        }
+        if let Some(path) = play {
+            if let Err(e) = open_with_default(&path) {
+                self.recordings_error = Some(e);
+            }
+        }
+        if !open || close {
+            self.show_recordings = false;
+        }
+    }
+
     fn try_add_user(&mut self) {
         let username = self.new_user_name.trim().to_string();
         if let Err(e) = auth::validate_username(&username) {
@@ -2049,6 +2171,34 @@ fn form_field(
             .desired_width(f32::INFINITY)
             .hint_text(label),
     )
+}
+
+fn open_with_default(path: &std::path::Path) -> Result<(), String> {
+    #[cfg(target_os = "windows")]
+    {
+        std::process::Command::new("cmd")
+            .args(["/C", "start", ""])
+            .arg(path)
+            .spawn()
+            .map(|_| ())
+            .map_err(|e| format!("Could not open {}: {e}", path.display()))
+    }
+    #[cfg(target_os = "macos")]
+    {
+        std::process::Command::new("open")
+            .arg(path)
+            .spawn()
+            .map(|_| ())
+            .map_err(|e| format!("Could not open {}: {e}", path.display()))
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        std::process::Command::new("xdg-open")
+            .arg(path)
+            .spawn()
+            .map(|_| ())
+            .map_err(|e| format!("Could not open {}: {e}", path.display()))
+    }
 }
 
 /// Fit a rectangle with the given aspect ratio inside `outer`, centered.
