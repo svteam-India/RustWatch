@@ -863,6 +863,47 @@ pub fn motion_score(prev_gray: &[u8], cur_gray: &[u8]) -> f32 {
     sum as f32 / cur_gray.len() as f32
 }
 
+/// Mean absolute grayscale difference inside a rectangle given as fractions
+/// `[left, top, right, bottom]` of the image (0.0 to 1.0).
+pub fn motion_score_zone(
+    prev_gray: &[u8],
+    cur_gray: &[u8],
+    gw: usize,
+    gh: usize,
+    zone: [f32; 4],
+) -> f32 {
+    if prev_gray.len() != cur_gray.len() || cur_gray.is_empty() || gw == 0 || gh == 0 {
+        return 0.0;
+    }
+    if gw * gh > cur_gray.len() {
+        return motion_score(prev_gray, cur_gray);
+    }
+    let l = zone[0].clamp(0.0, 1.0);
+    let t = zone[1].clamp(0.0, 1.0);
+    let r = zone[2].clamp(0.0, 1.0);
+    let b = zone[3].clamp(0.0, 1.0);
+    let x0 = ((l * gw as f32).floor() as usize).min(gw - 1);
+    let y0 = ((t * gh as f32).floor() as usize).min(gh - 1);
+    let x1 = ((r * gw as f32).ceil() as usize).clamp(x0 + 1, gw);
+    let y1 = ((b * gh as f32).ceil() as usize).clamp(y0 + 1, gh);
+    let mut sum: u64 = 0;
+    let mut count: usize = 0;
+    for y in y0..y1 {
+        for x in x0..x1 {
+            let i = y * gw + x;
+            if i < cur_gray.len() && i < prev_gray.len() {
+                sum += (prev_gray[i] as i32 - cur_gray[i] as i32).unsigned_abs() as u64;
+                count += 1;
+            }
+        }
+    }
+    if count == 0 {
+        0.0
+    } else {
+        sum as f32 / count as f32
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Built-in test pattern generator
 // ---------------------------------------------------------------------------
