@@ -189,6 +189,8 @@ pub struct RustWatchApp {
     logo_texture: Option<TextureHandle>,
     dark_theme: bool,
     filename_template: String,
+    split_minutes: u32,
+    split_mb: u32,
 
     // Setup / login form
     form_user: String,
@@ -260,6 +262,18 @@ impl RustWatchApp {
             .flatten()
             .filter(|s| !s.trim().is_empty())
             .unwrap_or_else(|| "{camera}_{datetime}".to_string());
+        let split_minutes = db
+            .setting("split_minutes")
+            .ok()
+            .flatten()
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(0);
+        let split_mb = db
+            .setting("split_mb")
+            .ok()
+            .flatten()
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(0);
         cc.egui_ctx
             .set_visuals(if dark_theme { egui::Visuals::dark() } else { egui::Visuals::light() });
         let screen = match db.user_count() {
@@ -318,6 +332,8 @@ impl RustWatchApp {
             logo_texture,
             dark_theme,
             filename_template,
+            split_minutes,
+            split_mb,
             page: Page::Cameras,
             maximized: true,
             recording_files: Vec::new(),
@@ -522,6 +538,7 @@ impl RustWatchApp {
                     );
                     stream.set_record_format(self.record_format);
                     stream.set_filename_template(&self.filename_template);
+                    stream.set_split(self.split_minutes, self.split_mb);
                     let mut view = CameraView::new(stream);
                     view.ptz_url = rec.ptz_url;
                     view.auto_record = self
@@ -1143,6 +1160,7 @@ impl RustWatchApp {
 
     fn settings_page(&mut self, ui: &mut egui::Ui, role: Role) {
         let mut template_changed = false;
+        let mut split_changed = false;
         let mut export_cams = false;
         let mut import_cams = false;
         let mut new_theme: Option<bool> = None;
@@ -1182,6 +1200,27 @@ impl RustWatchApp {
                 ui.add_space(12.0);
                 ui.separator();
                 ui.add_space(8.0);
+                ui.label(RichText::new("Auto-split recordings").strong());
+                ui.label(
+                    RichText::new("Start a new file when a recording reaches the limit. 0 = off.")
+                        .small()
+                        .color(Color32::from_gray(150)),
+                );
+                if ui
+                    .add(egui::Slider::new(&mut self.split_minutes, 0..=240).text("minutes"))
+                    .changed()
+                {
+                    split_changed = true;
+                }
+                if ui
+                    .add(egui::Slider::new(&mut self.split_mb, 0..=4096).text("MB"))
+                    .changed()
+                {
+                    split_changed = true;
+                }
+                ui.add_space(12.0);
+                ui.separator();
+                ui.add_space(8.0);
                 ui.label(RichText::new("Backup cameras").strong());
                 ui.label(
                     RichText::new("Export or import the camera list as a text file in the data folder.")
@@ -1209,6 +1248,17 @@ impl RustWatchApp {
         }
         if template_changed {
             self.apply_filename_template();
+        }
+        if split_changed {
+            let _ = self
+                .db
+                .set_setting("split_minutes", &self.split_minutes.to_string());
+            let _ = self
+                .db
+                .set_setting("split_mb", &self.split_mb.to_string());
+            for view in &mut self.cameras {
+                view.stream.set_split(self.split_minutes, self.split_mb);
+            }
         }
         if export_cams {
             self.export_cameras();
@@ -1959,6 +2009,7 @@ impl RustWatchApp {
                     );
                     stream.set_record_format(self.record_format);
                     stream.set_filename_template(&self.filename_template);
+                    stream.set_split(self.split_minutes, self.split_mb);
                     let mut view = CameraView::new(stream);
                     view.ptz_url = rec.ptz_url;
                     view.auto_record = self
@@ -2722,6 +2773,9 @@ impl RustWatchApp {
                             },
                             self.rt_handle(),
                         );
+                        stream.set_record_format(self.record_format);
+                        stream.set_filename_template(&self.filename_template);
+                        stream.set_split(self.split_minutes, self.split_mb);
                         let mut view = CameraView::new(stream);
                         view.ptz_url = ptz_url.clone();
                         self.cameras[pos] = view;
@@ -2760,6 +2814,7 @@ impl RustWatchApp {
                 );
                 stream.set_record_format(self.record_format);
                 stream.set_filename_template(&self.filename_template);
+                stream.set_split(self.split_minutes, self.split_mb);
                 let mut view = CameraView::new(stream);
                 view.ptz_url = rec.ptz_url.clone();
                 self.cameras.push(view);

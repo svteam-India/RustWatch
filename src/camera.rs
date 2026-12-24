@@ -12,7 +12,7 @@ use chrono::{Datelike, Local, Timelike};
 use std::io::{BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::sync::Arc;
 use std::thread;
@@ -240,6 +240,8 @@ pub struct CameraStream {
     record_format: Arc<AtomicU8>,
     schedule: Arc<std::sync::Mutex<Schedule>>,
     filename_template: Arc<std::sync::Mutex<String>>,
+    split_minutes: Arc<AtomicU32>,
+    split_mb: Arc<AtomicU32>,
     stop: Arc<AtomicBool>,
 }
 
@@ -252,6 +254,8 @@ impl CameraStream {
         let record_format = Arc::new(AtomicU8::new(RecordFormat::Mkv as u8));
         let schedule = Arc::new(std::sync::Mutex::new(Schedule::default()));
         let filename_template = Arc::new(std::sync::Mutex::new("{camera}_{datetime}".to_string()));
+        let split_minutes = Arc::new(AtomicU32::new(0));
+        let split_mb = Arc::new(AtomicU32::new(0));
         let stop = Arc::new(AtomicBool::new(false));
 
         let worker_source = source.clone();
@@ -259,6 +263,8 @@ impl CameraStream {
         let worker_format = record_format.clone();
         let worker_schedule = schedule.clone();
         let worker_template = filename_template.clone();
+        let worker_split_min = split_minutes.clone();
+        let worker_split_mb = split_mb.clone();
         let worker_stop = stop.clone();
         rt.spawn(async move {
             run_camera(
@@ -269,6 +275,8 @@ impl CameraStream {
                 worker_format,
                 worker_schedule,
                 worker_template,
+                worker_split_min,
+                worker_split_mb,
                 worker_stop,
             )
             .await;
@@ -282,6 +290,8 @@ impl CameraStream {
             record_format,
             schedule,
             filename_template,
+            split_minutes,
+            split_mb,
             stop,
         }
     }
@@ -319,6 +329,12 @@ impl CameraStream {
         }
     }
 
+    /// Auto-split recordings after this many minutes or megabytes (0 = off).
+    pub fn set_split(&self, minutes: u32, megabytes: u32) {
+        self.split_minutes.store(minutes, Ordering::Relaxed);
+        self.split_mb.store(megabytes, Ordering::Relaxed);
+    }
+
     #[cfg(test)]
     pub fn record_format(&self) -> RecordFormat {
         RecordFormat::from_u8(self.record_format.load(Ordering::Relaxed))
@@ -350,6 +366,7 @@ fn schedule_allows(schedule: &Arc<std::sync::Mutex<Schedule>>) -> bool {
         .unwrap_or(true)
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn run_camera(
     source: CameraSource,
     tx_frames: watch::Sender<Option<Arc<Frame>>>,
@@ -358,6 +375,8 @@ async fn run_camera(
     record_format: Arc<AtomicU8>,
     schedule: Arc<std::sync::Mutex<Schedule>>,
     filename_template: Arc<std::sync::Mutex<String>>,
+    split_minutes: Arc<AtomicU32>,
+    split_mb: Arc<AtomicU32>,
     stop: Arc<AtomicBool>,
 ) {
     match source.kind {
@@ -370,6 +389,8 @@ async fn run_camera(
                 record_format,
                 schedule,
                 filename_template,
+                split_minutes,
+                split_mb,
                 stop,
             )
             .await
@@ -383,6 +404,8 @@ async fn run_camera(
                 record_format,
                 schedule,
                 filename_template,
+                split_minutes,
+                split_mb,
                 stop,
             )
             .await
@@ -390,6 +413,7 @@ async fn run_camera(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn run_test_pattern(
     source: &CameraSource,
     tx_frames: watch::Sender<Option<Arc<Frame>>>,
@@ -398,6 +422,8 @@ async fn run_test_pattern(
     record_format: Arc<AtomicU8>,
     schedule: Arc<std::sync::Mutex<Schedule>>,
     filename_template: Arc<std::sync::Mutex<String>>,
+    split_minutes: Arc<AtomicU32>,
+    split_mb: Arc<AtomicU32>,
     stop: Arc<AtomicBool>,
 ) {
     tx_status.send_replace(StreamStatus::Connected);
@@ -423,12 +449,15 @@ async fn run_test_pattern(
             format,
             &template,
             &frame,
+            split_minutes.load(Ordering::Relaxed),
+            split_mb.load(Ordering::Relaxed),
         );
         tx_frames.send_replace(Some(frame));
         seq += 1;
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn run_ffmpeg_loop(
     source: &CameraSource,
     tx_frames: watch::Sender<Option<Arc<Frame>>>,
@@ -437,6 +466,8 @@ async fn run_ffmpeg_loop(
     record_format: Arc<AtomicU8>,
     schedule: Arc<std::sync::Mutex<Schedule>>,
     filename_template: Arc<std::sync::Mutex<String>>,
+    split_minutes: Arc<AtomicU32>,
+    split_mb: Arc<AtomicU32>,
     stop: Arc<AtomicBool>,
 ) {
     // RTSP: start with UDP (the RTSP default). If that gives no video, the
@@ -457,6 +488,8 @@ async fn run_ffmpeg_loop(
         let fmt = record_format.clone();
         let sched = schedule.clone();
         let tmpl = filename_template.clone();
+        let spm = split_minutes.clone();
+        let spb = split_mb.clone();
         let st = stop.clone();
         let udp = rtsp_udp;
         let delivered = Arc::new(AtomicBool::new(false));
@@ -464,7 +497,20 @@ async fn run_ffmpeg_loop(
 
         // ffmpeg uses a blocking child process and blocking pipe reads.
         let result = tokio::task::spawn_blocking(move || {
-            ffmpeg_reader(&src, &tx_f, &tx_s, &rec, &fmt, &sched, &tmpl, &st, udp, &delivered_worker)
+            ffmpeg_reader(
+                &src,
+                &tx_f,
+                &tx_s,
+                &rec,
+                &fmt,
+                &sched,
+                &tmpl,
+                &spm,
+                &spb,
+                &st,
+                udp,
+                &delivered_worker,
+            )
         })
         .await;
 
@@ -531,6 +577,7 @@ fn ffmpeg_command() -> Command {
 }
 
 /// Read raw RGB frames from an ffmpeg child process. Runs on a blocking thread.
+#[allow(clippy::too_many_arguments)]
 fn ffmpeg_reader(
     source: &CameraSource,
     tx_frames: &watch::Sender<Option<Arc<Frame>>>,
@@ -539,6 +586,8 @@ fn ffmpeg_reader(
     record_format: &Arc<AtomicU8>,
     schedule: &Arc<std::sync::Mutex<Schedule>>,
     filename_template: &Arc<std::sync::Mutex<String>>,
+    split_minutes: &Arc<AtomicU32>,
+    split_mb: &Arc<AtomicU32>,
     stop: &Arc<AtomicBool>,
     rtsp_udp: bool,
     delivered: &Arc<AtomicBool>,
@@ -695,6 +744,8 @@ fn ffmpeg_reader(
                     format,
                     &template,
                     &frame,
+                    split_minutes.load(Ordering::Relaxed),
+                    split_mb.load(Ordering::Relaxed),
                 );
                 tx_frames.send_replace(Some(frame));
                 seq += 1;
@@ -737,6 +788,8 @@ fn ffmpeg_reader(
 struct Recorder {
     child: Option<Child>,
     failed: bool,
+    path: Option<PathBuf>,
+    started: Option<Instant>,
 }
 
 impl Recorder {
@@ -744,17 +797,54 @@ impl Recorder {
         Self {
             child: None,
             failed: false,
+            path: None,
+            started: None,
         }
+    }
+
+    /// True when the open file reached the split time or size limit.
+    fn split_due(&self, split_minutes: u32, split_mb: u32) -> bool {
+        if split_minutes > 0 {
+            if let Some(t) = self.started {
+                if t.elapsed() >= Duration::from_secs(split_minutes as u64 * 60) {
+                    return true;
+                }
+            }
+        }
+        if split_mb > 0 {
+            if let Some(p) = &self.path {
+                if std::fs::metadata(p)
+                    .map(|m| m.len() >= split_mb as u64 * 1024 * 1024)
+                    .unwrap_or(false)
+                {
+                    return true;
+                }
+            }
+        }
+        false
     }
 
     /// Send frames to ffmpeg and write `./recordings/<camera>_<timestamp>.<ext>`.
     /// The file starts when recording is switched on and is closed when it is
-    /// switched off.
-    fn push(&mut self, active: bool, camera_name: &str, format: RecordFormat, template: &str, frame: &Frame) {
+    /// switched off, or when the split limit is reached.
+    #[allow(clippy::too_many_arguments)]
+    fn push(
+        &mut self,
+        active: bool,
+        camera_name: &str,
+        format: RecordFormat,
+        template: &str,
+        frame: &Frame,
+        split_minutes: u32,
+        split_mb: u32,
+    ) {
         if !active {
             self.finish();
             self.failed = false;
             return;
+        }
+        if self.child.is_some() && self.split_due(split_minutes, split_mb) {
+            self.finish();
         }
         if self.child.is_none() {
             if self.failed {
@@ -832,6 +922,8 @@ impl Recorder {
             format!("ffmpeg not found (missing ffmpeg.exe next to RustWatch.exe or on PATH: {e})")
         })?;
         self.child = Some(child);
+        self.path = Some(path);
+        self.started = Some(Instant::now());
         Ok(())
     }
 
@@ -841,6 +933,8 @@ impl Recorder {
             drop(child.stdin.take());
             let _ = child.wait();
         }
+        self.path = None;
+        self.started = None;
     }
 }
 
