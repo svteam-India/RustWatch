@@ -106,6 +106,7 @@ struct CameraView {
     motion_enabled: bool,
     auto_record: bool,
     auto_recording: bool,
+    snapshot_on_motion: bool,
     timestamp_overlay: bool,
     threshold: f32,
     zone: [f32; 4],
@@ -138,6 +139,7 @@ impl CameraView {
             motion_enabled: false,
             auto_record: false,
             auto_recording: false,
+            snapshot_on_motion: false,
             timestamp_overlay: false,
             threshold: 2.0,
             zone: [0.0, 0.0, 1.0, 1.0],
@@ -569,6 +571,13 @@ impl RustWatchApp {
                     view.timestamp_overlay = self
                         .db
                         .setting(&format!("timestamp_overlay_{}", rec.id))
+                        .ok()
+                        .flatten()
+                        .map(|v| v == "1")
+                        .unwrap_or(false);
+                    view.snapshot_on_motion = self
+                        .db
+                        .setting(&format!("snapshot_on_motion_{}", rec.id))
                         .ok()
                         .flatten()
                         .map(|v| v == "1")
@@ -1361,8 +1370,10 @@ impl RustWatchApp {
         let mut ask_delete = false;
         let mut edit = false;
         let mut auto_record_changed: Option<bool> = None;
+        let mut snapshot_motion_changed: Option<bool> = None;
         let mut timestamp_changed: Option<bool> = None;
         let mut auto_event: Option<bool> = None;
+        let mut motion_snap: Option<(String, Result<std::path::PathBuf, String>)> = None;
 
         // 1. Pull the newest frame from the channel and update FPS + motion.
         {
@@ -1410,6 +1421,14 @@ impl RustWatchApp {
                                 view.last_alert = Some(Instant::now());
                                 let name = view.stream.source.name.clone();
                                 send_motion_alert(&name);
+                                if view.snapshot_on_motion {
+                                    let res = camera::save_snapshot(
+                                        &name,
+                                        &frame,
+                                        view.timestamp_overlay,
+                                    );
+                                    motion_snap = Some((name, res));
+                                }
                             }
                         }
                     } else {
@@ -1455,6 +1474,22 @@ impl RustWatchApp {
                 view.fps = view.fps_frames as f32 / elapsed;
                 view.fps_frames = 0;
                 view.fps_window = Instant::now();
+            }
+        }
+        if let Some((name, res)) = motion_snap {
+            match res {
+                Ok(path) => {
+                    let _ = self.db.log_action(
+                        &actor,
+                        "snapshot",
+                        &format!("Motion snapshot saved for '{name}'"),
+                    );
+                    self.set_notice(format!(
+                        "Motion snapshot saved for '{name}': {}",
+                        path.display()
+                    ));
+                }
+                Err(e) => self.set_notice(format!("Motion snapshot failed for '{name}': {e}")),
             }
         }
         if let Some(on) = auto_event {
@@ -1720,6 +1755,16 @@ impl RustWatchApp {
                         {
                             auto_record_changed = Some(view.auto_record);
                         }
+                        if view.motion_enabled
+                            && ui
+                                .checkbox(&mut view.snapshot_on_motion, "Snapshot on motion")
+                                .on_hover_text(
+                                    "Save a snapshot and show a desktop alert when motion is seen.",
+                                )
+                                .changed()
+                        {
+                            snapshot_motion_changed = Some(view.snapshot_on_motion);
+                        }
                         if ui
                             .checkbox(&mut view.timestamp_overlay, "Timestamp")
                             .on_hover_text("Draw date and time on snapshots and recordings.")
@@ -1753,6 +1798,13 @@ impl RustWatchApp {
             let id = self.cameras[idx].stream.source.id;
             let _ = self.db.set_setting(
                 &format!("auto_record_{id}"),
+                if on { "1" } else { "0" },
+            );
+        }
+        if let Some(on) = snapshot_motion_changed {
+            let id = self.cameras[idx].stream.source.id;
+            let _ = self.db.set_setting(
+                &format!("snapshot_on_motion_{id}"),
                 if on { "1" } else { "0" },
             );
         }
@@ -2120,6 +2172,13 @@ impl RustWatchApp {
                     view.timestamp_overlay = self
                         .db
                         .setting(&format!("timestamp_overlay_{}", rec.id))
+                        .ok()
+                        .flatten()
+                        .map(|v| v == "1")
+                        .unwrap_or(false);
+                    view.snapshot_on_motion = self
+                        .db
+                        .setting(&format!("snapshot_on_motion_{}", rec.id))
                         .ok()
                         .flatten()
                         .map(|v| v == "1")
