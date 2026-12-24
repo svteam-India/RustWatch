@@ -106,6 +106,7 @@ struct CameraView {
     motion_enabled: bool,
     auto_record: bool,
     auto_recording: bool,
+    timestamp_overlay: bool,
     threshold: f32,
     zone: [f32; 4],
     show_zone: bool,
@@ -136,6 +137,7 @@ impl CameraView {
             motion_enabled: false,
             auto_record: false,
             auto_recording: false,
+            timestamp_overlay: false,
             threshold: 2.0,
             zone: [0.0, 0.0, 1.0, 1.0],
             show_zone: false,
@@ -558,6 +560,14 @@ impl RustWatchApp {
                         .flatten()
                         .map(|v| v == "1")
                         .unwrap_or(false);
+                    view.timestamp_overlay = self
+                        .db
+                        .setting(&format!("timestamp_overlay_{}", rec.id))
+                        .ok()
+                        .flatten()
+                        .map(|v| v == "1")
+                        .unwrap_or(false);
+                    view.stream.set_timestamp_overlay(view.timestamp_overlay);
                     view.schedule = self
                         .db
                         .setting(&format!("schedule_{}", rec.id))
@@ -1293,6 +1303,7 @@ impl RustWatchApp {
         let mut ask_delete = false;
         let mut edit = false;
         let mut auto_record_changed: Option<bool> = None;
+        let mut timestamp_changed: Option<bool> = None;
         let mut auto_event: Option<bool> = None;
 
         // 1. Pull the newest frame from the channel and update FPS + motion.
@@ -1639,20 +1650,26 @@ impl RustWatchApp {
                             });
                         }
                     });
-                    if self.cameras[idx].motion_enabled {
-                        ui.horizontal(|ui| {
-                            let view = &mut self.cameras[idx];
-                            if ui
+                    ui.horizontal(|ui| {
+                        let view = &mut self.cameras[idx];
+                        if view.motion_enabled
+                            && ui
                                 .checkbox(&mut view.auto_record, "Auto-record on motion")
                                 .on_hover_text(
                                     "Start recording when motion is seen. Stop 10 seconds after motion ends.",
                                 )
                                 .changed()
-                            {
-                                auto_record_changed = Some(view.auto_record);
-                            }
-                        });
-                    }
+                        {
+                            auto_record_changed = Some(view.auto_record);
+                        }
+                        if ui
+                            .checkbox(&mut view.timestamp_overlay, "Timestamp")
+                            .on_hover_text("Draw date and time on snapshots and recordings.")
+                            .changed()
+                        {
+                            timestamp_changed = Some(view.timestamp_overlay);
+                        }
+                    });
                 });
             });
 
@@ -1660,7 +1677,11 @@ impl RustWatchApp {
         if take_snapshot {
             let name = self.cameras[idx].stream.source.name.clone();
             match self.cameras[idx].stream.latest_frame() {
-                Some(frame) => match camera::save_snapshot(&name, &frame) {
+                Some(frame) => match camera::save_snapshot(
+                    &name,
+                    &frame,
+                    self.cameras[idx].timestamp_overlay,
+                ) {
                     Ok(path) => {
                         let _ = self.db.log_action(&actor, "snapshot", &format!("Saved snapshot for '{name}'"));
                         self.set_notice(format!("Snapshot saved: {}", path.display()));
@@ -1676,6 +1697,14 @@ impl RustWatchApp {
                 &format!("auto_record_{id}"),
                 if on { "1" } else { "0" },
             );
+        }
+        if let Some(on) = timestamp_changed {
+            let id = self.cameras[idx].stream.source.id;
+            let _ = self.db.set_setting(
+                &format!("timestamp_overlay_{id}"),
+                if on { "1" } else { "0" },
+            );
+            self.cameras[idx].stream.set_timestamp_overlay(on);
         }
         if toggle_rec {
             let name = self.cameras[idx].stream.source.name.clone();
@@ -2029,6 +2058,14 @@ impl RustWatchApp {
                         .flatten()
                         .map(|v| v == "1")
                         .unwrap_or(false);
+                    view.timestamp_overlay = self
+                        .db
+                        .setting(&format!("timestamp_overlay_{}", rec.id))
+                        .ok()
+                        .flatten()
+                        .map(|v| v == "1")
+                        .unwrap_or(false);
+                    view.stream.set_timestamp_overlay(view.timestamp_overlay);
                     self.cameras.push(view);
                     added += 1;
                 }

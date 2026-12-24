@@ -242,6 +242,7 @@ pub struct CameraStream {
     filename_template: Arc<std::sync::Mutex<String>>,
     split_minutes: Arc<AtomicU32>,
     split_mb: Arc<AtomicU32>,
+    overlay_ts: Arc<AtomicBool>,
     stop: Arc<AtomicBool>,
 }
 
@@ -256,6 +257,7 @@ impl CameraStream {
         let filename_template = Arc::new(std::sync::Mutex::new("{camera}_{datetime}".to_string()));
         let split_minutes = Arc::new(AtomicU32::new(0));
         let split_mb = Arc::new(AtomicU32::new(0));
+        let overlay_ts = Arc::new(AtomicBool::new(false));
         let stop = Arc::new(AtomicBool::new(false));
 
         let worker_source = source.clone();
@@ -265,6 +267,7 @@ impl CameraStream {
         let worker_template = filename_template.clone();
         let worker_split_min = split_minutes.clone();
         let worker_split_mb = split_mb.clone();
+        let worker_overlay = overlay_ts.clone();
         let worker_stop = stop.clone();
         rt.spawn(async move {
             run_camera(
@@ -277,6 +280,7 @@ impl CameraStream {
                 worker_template,
                 worker_split_min,
                 worker_split_mb,
+                worker_overlay,
                 worker_stop,
             )
             .await;
@@ -292,6 +296,7 @@ impl CameraStream {
             filename_template,
             split_minutes,
             split_mb,
+            overlay_ts,
             stop,
         }
     }
@@ -333,6 +338,11 @@ impl CameraStream {
     pub fn set_split(&self, minutes: u32, megabytes: u32) {
         self.split_minutes.store(minutes, Ordering::Relaxed);
         self.split_mb.store(megabytes, Ordering::Relaxed);
+    }
+
+    /// Draw the date and time on recorded frames when true.
+    pub fn set_timestamp_overlay(&self, on: bool) {
+        self.overlay_ts.store(on, Ordering::Relaxed);
     }
 
     #[cfg(test)]
@@ -377,6 +387,7 @@ async fn run_camera(
     filename_template: Arc<std::sync::Mutex<String>>,
     split_minutes: Arc<AtomicU32>,
     split_mb: Arc<AtomicU32>,
+    overlay_ts: Arc<AtomicBool>,
     stop: Arc<AtomicBool>,
 ) {
     match source.kind {
@@ -391,6 +402,7 @@ async fn run_camera(
                 filename_template,
                 split_minutes,
                 split_mb,
+                overlay_ts,
                 stop,
             )
             .await
@@ -406,6 +418,7 @@ async fn run_camera(
                 filename_template,
                 split_minutes,
                 split_mb,
+                overlay_ts,
                 stop,
             )
             .await
@@ -424,6 +437,7 @@ async fn run_test_pattern(
     filename_template: Arc<std::sync::Mutex<String>>,
     split_minutes: Arc<AtomicU32>,
     split_mb: Arc<AtomicU32>,
+    overlay_ts: Arc<AtomicBool>,
     stop: Arc<AtomicBool>,
 ) {
     tx_status.send_replace(StreamStatus::Connected);
@@ -449,6 +463,7 @@ async fn run_test_pattern(
             format,
             &template,
             &frame,
+            overlay_ts.load(Ordering::Relaxed),
             split_minutes.load(Ordering::Relaxed),
             split_mb.load(Ordering::Relaxed),
         );
@@ -468,6 +483,7 @@ async fn run_ffmpeg_loop(
     filename_template: Arc<std::sync::Mutex<String>>,
     split_minutes: Arc<AtomicU32>,
     split_mb: Arc<AtomicU32>,
+    overlay_ts: Arc<AtomicBool>,
     stop: Arc<AtomicBool>,
 ) {
     // RTSP: start with UDP (the RTSP default). If that gives no video, the
@@ -490,6 +506,7 @@ async fn run_ffmpeg_loop(
         let tmpl = filename_template.clone();
         let spm = split_minutes.clone();
         let spb = split_mb.clone();
+        let ovl = overlay_ts.clone();
         let st = stop.clone();
         let udp = rtsp_udp;
         let delivered = Arc::new(AtomicBool::new(false));
@@ -507,6 +524,7 @@ async fn run_ffmpeg_loop(
                 &tmpl,
                 &spm,
                 &spb,
+                &ovl,
                 &st,
                 udp,
                 &delivered_worker,
@@ -588,6 +606,7 @@ fn ffmpeg_reader(
     filename_template: &Arc<std::sync::Mutex<String>>,
     split_minutes: &Arc<AtomicU32>,
     split_mb: &Arc<AtomicU32>,
+    overlay_ts: &Arc<AtomicBool>,
     stop: &Arc<AtomicBool>,
     rtsp_udp: bool,
     delivered: &Arc<AtomicBool>,
@@ -744,6 +763,7 @@ fn ffmpeg_reader(
                     format,
                     &template,
                     &frame,
+                    overlay_ts.load(Ordering::Relaxed),
                     split_minutes.load(Ordering::Relaxed),
                     split_mb.load(Ordering::Relaxed),
                 );
@@ -835,6 +855,7 @@ impl Recorder {
         format: RecordFormat,
         template: &str,
         frame: &Frame,
+        overlay: bool,
         split_minutes: u32,
         split_mb: u32,
     ) {
@@ -856,9 +877,19 @@ impl Recorder {
                 return;
             }
         }
-        let wrote = match self.child.as_mut().and_then(|c| c.stdin.as_mut()) {
-            Some(stdin) => stdin.write_all(&frame.rgb).is_ok(),
-            None => false,
+        let wrote = if overlay {
+            let stamp = Local::now().format("%Y-%m-%d %H:%M:%S").to_string();
+            let mut marked = frame.rgb.clone();
+            draw_timestamp(&mut marked, frame.width, frame.height, &stamp);
+            match self.child.as_mut().and_then(|c| c.stdin.as_mut()) {
+                Some(stdin) => stdin.write_all(&marked).is_ok(),
+                None => false,
+            }
+        } else {
+            match self.child.as_mut().and_then(|c| c.stdin.as_mut()) {
+                Some(stdin) => stdin.write_all(&frame.rgb).is_ok(),
+                None => false,
+            }
         };
         if !wrote {
             // ffmpeg stopped (for example the disk is full). Close the file
@@ -1151,13 +1182,87 @@ fn export_clip(src: &Path, start_secs: f64, duration_secs: f64) -> Result<PathBu
 }
 
 /// Save the frame as a timestamped PNG in the `snapshots/` folder of the data directory.
-pub fn save_snapshot(camera_name: &str, frame: &Frame) -> Result<PathBuf, String> {
+pub fn save_snapshot(camera_name: &str, frame: &Frame, overlay: bool) -> Result<PathBuf, String> {
     let dir = paths::snapshots_dir();
     std::fs::create_dir_all(&dir).map_err(|e| format!("cannot create snapshots dir: {e}"))?;
-    let stamp = Local::now().format("%Y%m%d_%H%M%S_%3f");
+    let now = Local::now();
+    let stamp = now.format("%Y%m%d_%H%M%S_%3f");
     let path = dir.join(format!("{}_{}.png", sanitize_name(camera_name), stamp));
-    save_rgb_png(&path, frame)?;
+    if overlay {
+        let mut rgb = frame.rgb.clone();
+        draw_timestamp(
+            &mut rgb,
+            frame.width,
+            frame.height,
+            &now.format("%Y-%m-%d %H:%M:%S").to_string(),
+        );
+        image::save_buffer(
+            &path,
+            &rgb,
+            frame.width as u32,
+            frame.height as u32,
+            image::ExtendedColorType::Rgb8,
+        )
+        .map_err(|e| e.to_string())?;
+    } else {
+        save_rgb_png(&path, frame)?;
+    }
     Ok(path)
+}
+
+/// Draw text such as `2026-12-24 13:45:00` on a raw RGB image (top left).
+/// Uses a small built-in 5x7 pixel font: digits, `-`, `:`, `.` and space.
+pub fn draw_timestamp(rgb: &mut [u8], w: usize, h: usize, text: &str) {
+    fn glyph(c: char) -> [u8; 7] {
+        match c {
+            '0' => [0b01110, 0b10001, 0b10011, 0b10101, 0b11001, 0b10001, 0b01110],
+            '1' => [0b00100, 0b01100, 0b00100, 0b00100, 0b00100, 0b00100, 0b01110],
+            '2' => [0b01110, 0b10001, 0b00001, 0b00010, 0b00100, 0b01000, 0b11111],
+            '3' => [0b11110, 0b00001, 0b00001, 0b01110, 0b00001, 0b00001, 0b11110],
+            '4' => [0b00010, 0b00110, 0b01010, 0b10010, 0b11111, 0b00010, 0b00010],
+            '5' => [0b11111, 0b10000, 0b11110, 0b00001, 0b00001, 0b10001, 0b01110],
+            '6' => [0b00110, 0b01000, 0b10000, 0b11110, 0b10001, 0b10001, 0b01110],
+            '7' => [0b11111, 0b00001, 0b00010, 0b00100, 0b01000, 0b01000, 0b01000],
+            '8' => [0b01110, 0b10001, 0b10001, 0b01110, 0b10001, 0b10001, 0b01110],
+            '9' => [0b01110, 0b10001, 0b10001, 0b01111, 0b00001, 0b00010, 0b01100],
+            '-' => [0, 0, 0, 0b11111, 0, 0, 0],
+            ':' => [0, 0b00100, 0b00100, 0, 0b00100, 0b00100, 0],
+            '.' => [0, 0, 0, 0, 0, 0b00110, 0b00110],
+            _ => [0; 7],
+        }
+    }
+    let scale = 2usize;
+    let step_x = 6 * scale;
+    let ox = 8usize;
+    let oy = 8usize;
+    let paint = |rgb: &mut [u8], dx: usize, dy: usize, color: [u8; 3]| {
+        for (i, ch) in text.chars().enumerate() {
+            let rows = glyph(ch);
+            for (row, bits) in rows.iter().enumerate() {
+                for col in 0..5usize {
+                    if bits & (1 << (4 - col)) == 0 {
+                        continue;
+                    }
+                    for sy in 0..scale {
+                        for sx in 0..scale {
+                            let x = ox + dx + i * step_x + col * scale + sx;
+                            let y = oy + dy + row * scale + sy;
+                            if x < w && y < h {
+                                let idx = (y * w + x) * 3;
+                                if idx + 2 < rgb.len() {
+                                    rgb[idx] = color[0];
+                                    rgb[idx + 1] = color[1];
+                                    rgb[idx + 2] = color[2];
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    };
+    paint(rgb, 2, 2, [0, 0, 0]);
+    paint(rgb, 0, 0, [255, 255, 255]);
 }
 
 // ---------------------------------------------------------------------------

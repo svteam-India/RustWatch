@@ -306,7 +306,7 @@ fn selftest_camera_grid_snapshot_recording_motion() {
         .stream
         .latest_frame()
         .expect("no frame for snapshot");
-    let snap = camera::save_snapshot(&cam_name, &frame).unwrap();
+    let snap = camera::save_snapshot(&cam_name, &frame, false).unwrap();
     let snap_size = std::fs::metadata(&snap).unwrap().len();
     println!(
         "SELFTEST: snapshot {} ({} bytes)",
