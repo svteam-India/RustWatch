@@ -95,6 +95,26 @@ struct Session {
     last_activity: Instant,
 }
 
+/// Optional services that receive a message when motion is seen.
+#[derive(Clone, Default)]
+struct AlertConfig {
+    discord: String,
+    tg_token: String,
+    tg_chat: String,
+    smtp_url: String,
+    smtp_user: String,
+    smtp_pass: String,
+    email_to: String,
+}
+
+impl AlertConfig {
+    fn any(&self) -> bool {
+        !self.discord.trim().is_empty()
+            || (!self.tg_token.trim().is_empty() && !self.tg_chat.trim().is_empty())
+            || (!self.smtp_url.trim().is_empty() && !self.email_to.trim().is_empty())
+    }
+}
+
 /// One camera tile: stream handle, GPU texture, FPS counter, motion state.
 struct CameraView {
     stream: CameraStream,
@@ -201,6 +221,7 @@ pub struct RustWatchApp {
     filename_template: String,
     split_minutes: u32,
     split_mb: u32,
+    alerts: AlertConfig,
 
     // Setup / login form
     form_user: String,
@@ -291,6 +312,18 @@ impl RustWatchApp {
             .flatten()
             .and_then(|s| s.parse().ok())
             .unwrap_or(0);
+        let setting_str = |key: &str| -> String {
+            db.setting(key).ok().flatten().unwrap_or_default()
+        };
+        let alerts = AlertConfig {
+            discord: setting_str("alert_discord"),
+            tg_token: setting_str("alert_tg_token"),
+            tg_chat: setting_str("alert_tg_chat"),
+            smtp_url: setting_str("alert_smtp_url"),
+            smtp_user: setting_str("alert_smtp_user"),
+            smtp_pass: setting_str("alert_smtp_pass"),
+            email_to: setting_str("alert_email_to"),
+        };
         cc.egui_ctx
             .set_visuals(if dark_theme { egui::Visuals::dark() } else { egui::Visuals::light() });
         let screen = match db.user_count() {
@@ -352,6 +385,7 @@ impl RustWatchApp {
             filename_template,
             split_minutes,
             split_mb,
+            alerts,
             page: Page::Cameras,
             maximized: true,
             group_filter: "All".to_string(),
@@ -1353,6 +1387,7 @@ impl RustWatchApp {
     fn settings_page(&mut self, ui: &mut egui::Ui, role: Role) {
         let mut template_changed = false;
         let mut split_changed = false;
+        let mut alerts_changed = false;
         let mut export_cams = false;
         let mut import_cams = false;
         let mut new_theme: Option<bool> = None;
@@ -1413,6 +1448,94 @@ impl RustWatchApp {
                 ui.add_space(12.0);
                 ui.separator();
                 ui.add_space(8.0);
+                ui.label(RichText::new("Motion alerts to other apps").strong());
+                ui.label(
+                    RichText::new("Optional. RustWatch sends a short message when motion is seen. Leave a field empty to turn that service off.")
+                        .small()
+                        .color(Color32::from_gray(150)),
+                );
+                ui.label("Discord webhook URL");
+                if ui
+                    .add(
+                        egui::TextEdit::singleline(&mut self.alerts.discord)
+                            .desired_width(f32::INFINITY)
+                            .hint_text("https://discord.com/api/webhooks/..."),
+                    )
+                    .changed()
+                {
+                    alerts_changed = true;
+                }
+                ui.add_space(6.0);
+                ui.label("Telegram bot token");
+                if ui
+                    .add(
+                        egui::TextEdit::singleline(&mut self.alerts.tg_token)
+                            .desired_width(f32::INFINITY)
+                            .hint_text("123456:ABC-DEF..."),
+                    )
+                    .changed()
+                {
+                    alerts_changed = true;
+                }
+                ui.label("Telegram chat ID");
+                if ui
+                    .add(
+                        egui::TextEdit::singleline(&mut self.alerts.tg_chat)
+                            .desired_width(f32::INFINITY)
+                            .hint_text("123456789"),
+                    )
+                    .changed()
+                {
+                    alerts_changed = true;
+                }
+                ui.add_space(6.0);
+                ui.label("Email SMTP server URL");
+                if ui
+                    .add(
+                        egui::TextEdit::singleline(&mut self.alerts.smtp_url)
+                            .desired_width(f32::INFINITY)
+                            .hint_text("smtps://smtp.example.com:465"),
+                    )
+                    .changed()
+                {
+                    alerts_changed = true;
+                }
+                ui.label("SMTP username");
+                if ui
+                    .add(
+                        egui::TextEdit::singleline(&mut self.alerts.smtp_user)
+                            .desired_width(f32::INFINITY)
+                            .hint_text("user@example.com"),
+                    )
+                    .changed()
+                {
+                    alerts_changed = true;
+                }
+                ui.label("SMTP password");
+                if ui
+                    .add(
+                        egui::TextEdit::singleline(&mut self.alerts.smtp_pass)
+                            .password(true)
+                            .desired_width(f32::INFINITY),
+                    )
+                    .changed()
+                {
+                    alerts_changed = true;
+                }
+                ui.label("Send email to");
+                if ui
+                    .add(
+                        egui::TextEdit::singleline(&mut self.alerts.email_to)
+                            .desired_width(f32::INFINITY)
+                            .hint_text("you@example.com"),
+                    )
+                    .changed()
+                {
+                    alerts_changed = true;
+                }
+                ui.add_space(12.0);
+                ui.separator();
+                ui.add_space(8.0);
                 ui.label(RichText::new("Backup cameras").strong());
                 ui.label(
                     RichText::new("Export or import the camera list as a text file in the data folder.")
@@ -1452,6 +1575,15 @@ impl RustWatchApp {
                 view.stream.set_split(self.split_minutes, self.split_mb);
             }
         }
+        if alerts_changed {
+            let _ = self.db.set_setting("alert_discord", self.alerts.discord.trim());
+            let _ = self.db.set_setting("alert_tg_token", self.alerts.tg_token.trim());
+            let _ = self.db.set_setting("alert_tg_chat", self.alerts.tg_chat.trim());
+            let _ = self.db.set_setting("alert_smtp_url", self.alerts.smtp_url.trim());
+            let _ = self.db.set_setting("alert_smtp_user", self.alerts.smtp_user.trim());
+            let _ = self.db.set_setting("alert_smtp_pass", self.alerts.smtp_pass.trim());
+            let _ = self.db.set_setting("alert_email_to", self.alerts.email_to.trim());
+        }
         if export_cams {
             self.export_cameras();
         }
@@ -1474,6 +1606,7 @@ impl RustWatchApp {
         let mut toggle_rec = false;
         let mut ask_delete = false;
         let mut edit = false;
+        let alert_cfg = self.alerts.clone();
         let mut auto_record_changed: Option<bool> = None;
         let mut snapshot_motion_changed: Option<bool> = None;
         let mut toggle_camera = false;
@@ -1528,6 +1661,7 @@ impl RustWatchApp {
                                 view.last_alert = Some(Instant::now());
                                 let name = view.stream.source.name.clone();
                                 send_motion_alert(&name);
+                                send_remote_alerts(alert_cfg.clone(), &name);
                                 if view.snapshot_on_motion {
                                     let res = camera::save_snapshot(
                                         &name,
@@ -3743,6 +3877,109 @@ fn version_is_newer(tag: &str, current: &str) -> bool {
         (None, Some(_)) => true,
         (Some(x), Some(y)) => x > y,
     }
+}
+
+/// Send a motion message to Discord, Telegram and email when configured.
+/// Runs on a background thread so the UI never waits on the network.
+fn send_remote_alerts(cfg: AlertConfig, camera_name: &str) {
+    if !cfg.any() {
+        return;
+    }
+    let name = camera_name.to_string();
+    let _ = std::thread::Builder::new()
+        .name("rustwatch-alerts".into())
+        .spawn(move || {
+            let text = format!(
+                "RustWatch motion alert: motion detected on '{name}' at {}",
+                chrono::Local::now().format("%Y-%m-%d %H:%M:%S")
+            );
+            // Discord webhook
+            let discord = cfg.discord.trim();
+            if !discord.is_empty() {
+                let json = format!(
+                    "{{\"content\":\"{}\"}}",
+                    text.replace('\\', "\\\\").replace('"', "\\\"")
+                );
+                let _ = std::process::Command::new("curl")
+                    .args([
+                        "-s",
+                        "-m",
+                        "8",
+                        "-H",
+                        "Content-Type: application/json",
+                        "-X",
+                        "POST",
+                        "-d",
+                        &json,
+                        discord,
+                    ])
+                    .stdin(std::process::Stdio::null())
+                    .stdout(std::process::Stdio::null())
+                    .stderr(std::process::Stdio::null())
+                    .status();
+            }
+            // Telegram bot
+            let token = cfg.tg_token.trim();
+            let chat = cfg.tg_chat.trim();
+            if !token.is_empty() && !chat.is_empty() {
+                let url = format!("https://api.telegram.org/bot{token}/sendMessage");
+                let chat_field = format!("chat_id={chat}");
+                let text_field = format!("text={text}");
+                let _ = std::process::Command::new("curl")
+                    .args([
+                        "-s",
+                        "-m",
+                        "8",
+                        "-X",
+                        "POST",
+                        "--data-urlencode",
+                        &chat_field,
+                        "--data-urlencode",
+                        &text_field,
+                        &url,
+                    ])
+                    .stdin(std::process::Stdio::null())
+                    .stdout(std::process::Stdio::null())
+                    .stderr(std::process::Stdio::null())
+                    .status();
+            }
+            // Email through curl SMTP
+            let smtp = cfg.smtp_url.trim();
+            let to = cfg.email_to.trim();
+            if !smtp.is_empty() && !to.is_empty() {
+                let user = cfg.smtp_user.trim();
+                let pass = cfg.smtp_pass.trim();
+                let from = if user.contains('@') {
+                    user.to_string()
+                } else {
+                    to.to_string()
+                };
+                let mut cmd = std::process::Command::new("curl");
+                cmd.args(["-s", "-m", "15"]);
+                if !user.is_empty() {
+                    let cred = if pass.is_empty() {
+                        user.to_string()
+                    } else {
+                        format!("{user}:{pass}")
+                    };
+                    cmd.args(["--user", &cred]);
+                }
+                cmd.args(["--mail-from", &from, "--mail-rcpt", to, "-T", "-", smtp])
+                    .stdin(std::process::Stdio::piped())
+                    .stdout(std::process::Stdio::null())
+                    .stderr(std::process::Stdio::null());
+                if let Ok(mut child) = cmd.spawn() {
+                    if let Some(mut stdin) = child.stdin.take() {
+                        use std::io::Write;
+                        let msg = format!(
+                            "From: {from}\r\nTo: {to}\r\nSubject: RustWatch motion alert\r\n\r\n{text}\r\n"
+                        );
+                        let _ = stdin.write_all(msg.as_bytes());
+                    }
+                    let _ = child.wait();
+                }
+            }
+        });
 }
 
 fn send_motion_alert(camera_name: &str) {

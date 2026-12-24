@@ -50,6 +50,7 @@ fn test_app(db_path: &Path) -> RustWatchApp {
         filename_template: "{camera}_{datetime}".into(),
         split_minutes: 0,
         split_mb: 0,
+        alerts: AlertConfig::default(),
         form_user: String::new(),
         form_pass: String::new(),
         form_pass2: String::new(),
