@@ -1161,7 +1161,7 @@ impl RustWatchApp {
                 }
                 ui.horizontal_centered(|ui| {
                     if let Some(tex) = &logo {
-                        ui.add(egui::Image::new(tex).max_size(Vec2::new(20.0, 20.0)));
+                        ui.add(egui::Image::new(tex).max_size(Vec2::new(24.0, 24.0)));
                     }
                     egui::Frame::new()
                         .fill(pill_bg)
@@ -2101,10 +2101,11 @@ impl RustWatchApp {
                         let view = &mut self.cameras[idx];
                         let running = view.stream.is_enabled();
                         let cam_btn = if running {
-                            egui::Button::new("Stop")
+                            egui::Button::new("Stop").min_size(Vec2::new(56.0, 24.0))
                         } else {
                             egui::Button::new(RichText::new("Start").strong())
                                 .fill(Color32::from_rgb(38, 96, 160))
+                                .min_size(Vec2::new(56.0, 24.0))
                         };
                         if role.can_operate()
                             && ui

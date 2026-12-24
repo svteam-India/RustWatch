@@ -19,7 +19,6 @@ pub struct WebCam {
 
 pub struct WebView {
     stop: Arc<AtomicBool>,
-    pub port: u16,
     shared: Arc<Mutex<Vec<WebCam>>>,
 }
 
@@ -52,11 +51,7 @@ impl WebView {
                 }
             })
             .map_err(|e| e.to_string())?;
-        Ok(Self {
-            stop,
-            port,
-            shared,
-        })
+        Ok(Self { stop, shared })
     }
 
     /// Replace the camera list and newest frames shown by the web page.

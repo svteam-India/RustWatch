@@ -70,6 +70,7 @@ pub struct CameraRecord {
 }
 
 #[derive(Debug, Clone)]
+#[allow(dead_code)]
 pub struct CameraEvent {
     pub camera_id: i64,
     pub camera_name: String,
