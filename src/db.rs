@@ -70,6 +70,14 @@ pub struct CameraRecord {
 }
 
 #[derive(Debug, Clone)]
+pub struct CameraEvent {
+    pub camera_id: i64,
+    pub camera_name: String,
+    pub event: String,
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone)]
 pub struct AuditEntry {
     pub username: String,
     pub action: String,
@@ -112,6 +120,13 @@ impl Database {
                  action     TEXT NOT NULL,
                  detail     TEXT NOT NULL,
                  created_at TEXT NOT NULL DEFAULT (datetime('now'))
+             );
+             CREATE TABLE IF NOT EXISTS camera_events (
+                 id          INTEGER PRIMARY KEY AUTOINCREMENT,
+                 camera_id   INTEGER NOT NULL,
+                 camera_name TEXT NOT NULL,
+                 event       TEXT NOT NULL,
+                 created_at  TEXT NOT NULL DEFAULT (datetime('now'))
              );",
         )?;
         let _ = conn.execute(
@@ -151,6 +166,66 @@ impl Database {
         for row in rows {
             out.push(row?);
         }
+        Ok(out)
+    }
+
+    /// Record a connect/disconnect event for one camera.
+    pub fn log_camera_event(
+        &self,
+        camera_id: i64,
+        camera_name: &str,
+        event: &str,
+    ) -> rusqlite::Result<()> {
+        self.conn.execute(
+            "INSERT INTO camera_events (camera_id, camera_name, event) VALUES (?1, ?2, ?3)",
+            params![camera_id, camera_name, event],
+        )?;
+        // Keep the history table small: drop events older than 30 days.
+        let _ = self.conn.execute(
+            "DELETE FROM camera_events WHERE created_at < datetime('now', '-30 days')",
+            [],
+        );
+        Ok(())
+    }
+
+    /// Camera status history, newest first. Pass `None` for all cameras.
+    pub fn camera_events(
+        &self,
+        camera_id: Option<i64>,
+        limit: i64,
+    ) -> rusqlite::Result<Vec<CameraEvent>> {
+        let out = match camera_id {
+            Some(id) => {
+                let mut stmt = self.conn.prepare(
+                    "SELECT camera_id, camera_name, event, created_at FROM camera_events
+                     WHERE camera_id = ?1 ORDER BY id DESC LIMIT ?2",
+                )?;
+                let rows = stmt.query_map(params![id, limit], |row| {
+                    Ok(CameraEvent {
+                        camera_id: row.get(0)?,
+                        camera_name: row.get(1)?,
+                        event: row.get(2)?,
+                        created_at: row.get(3)?,
+                    })
+                })?;
+                rows.collect::<Result<Vec<_>, _>>()?
+            }
+            None => {
+                let mut stmt = self.conn.prepare(
+                    "SELECT camera_id, camera_name, event, created_at FROM camera_events
+                     ORDER BY id DESC LIMIT ?1",
+                )?;
+                let rows = stmt.query_map(params![limit], |row| {
+                    Ok(CameraEvent {
+                        camera_id: row.get(0)?,
+                        camera_name: row.get(1)?,
+                        event: row.get(2)?,
+                        created_at: row.get(3)?,
+                    })
+                })?;
+                rows.collect::<Result<Vec<_>, _>>()?
+            }
+        };
         Ok(out)
     }
 

@@ -123,6 +123,7 @@ struct CameraView {
     last_alert: Option<Instant>,
     started_at: Instant,
     prev_status: StreamStatus,
+    history_status: StreamStatus,
     reconnects: u32,
     last_error: Option<String>,
 }
@@ -156,7 +157,8 @@ impl CameraView {
             last_motion: None,
             last_alert: None,
             started_at: Instant::now(),
-            prev_status,
+            prev_status: prev_status.clone(),
+            history_status: prev_status,
             reconnects: 0,
             last_error: None,
         }
@@ -914,6 +916,8 @@ impl RustWatchApp {
             self.update_msg = None;
         }
 
+        self.track_camera_events();
+
         egui::CentralPanel::default().show(ctx, |ui| {
             match self.page {
                 Page::Cameras => self.cameras_page(ui, role),
@@ -946,6 +950,44 @@ impl RustWatchApp {
     // -----------------------------------------------------------------------
     // Title bar, sidebar and pages
     // -----------------------------------------------------------------------
+
+    /// Save connect and disconnect events to the camera status history.
+    fn track_camera_events(&mut self) {
+        for view in &mut self.cameras {
+            let now = view.stream.status();
+            let prev = view.history_status.clone();
+            let was_up = matches!(prev, StreamStatus::Connected);
+            let is_up = matches!(now, StreamStatus::Connected);
+            let event = if is_up && !was_up {
+                Some("Connected".to_string())
+            } else if !is_up && was_up {
+                let reason = if now.detail().is_empty() {
+                    now.label().to_string()
+                } else {
+                    format!("{}: {}", now.label(), now.detail())
+                };
+                Some(format!("Disconnected ({reason})"))
+            } else if matches!(now, StreamStatus::Stopped)
+                && !matches!(prev, StreamStatus::Stopped)
+            {
+                Some("Stopped".to_string())
+            } else if matches!(prev, StreamStatus::Stopped)
+                && matches!(now, StreamStatus::Connecting)
+            {
+                Some("Started".to_string())
+            } else {
+                None
+            };
+            if let Some(event) = event {
+                let _ = self.db.log_camera_event(
+                    view.stream.source.id,
+                    &view.stream.source.name,
+                    &event,
+                );
+            }
+            view.history_status = now;
+        }
+    }
 
     /// Title text for the top pill: the open popup, or the current page name.
     fn active_title(&self) -> String {
@@ -2698,11 +2740,15 @@ impl RustWatchApp {
         if self.page != Page::Health {
             return;
         }
-        let rows: Vec<(String, String, u64, u32, String)> = self
+        let rows: Vec<(String, String, u64, u32, String, Vec<crate::db::CameraEvent>)> = self
             .cameras
             .iter()
             .map(|v| {
                 let st = v.stream.status();
+                let events = self
+                    .db
+                    .camera_events(Some(v.stream.source.id), 8)
+                    .unwrap_or_default();
                 (
                     v.stream.source.name.clone(),
                     format!(
@@ -2717,6 +2763,7 @@ impl RustWatchApp {
                     v.started_at.elapsed().as_secs(),
                     v.reconnects,
                     v.last_error.clone().unwrap_or_else(|| "none".to_string()),
+                    events,
                 )
             })
             .collect();
@@ -2726,9 +2773,9 @@ impl RustWatchApp {
         }
         egui::ScrollArea::vertical()
             .id_salt("health_list")
-            .max_height(450.0)
+            .max_height(480.0)
             .show(ui, |ui| {
-                for (name, status, uptime, reconnects, last_error) in &rows {
+                for (name, status, uptime, reconnects, last_error, events) in &rows {
                     ui.horizontal(|ui| {
                         ui.label(RichText::new(name).strong());
                         ui.label(status);
@@ -2741,6 +2788,27 @@ impl RustWatchApp {
                         .small()
                         .color(Color32::from_gray(160)),
                     );
+                    if events.is_empty() {
+                        ui.label(
+                            RichText::new("Status history: no events yet")
+                                .small()
+                                .color(Color32::from_gray(130)),
+                        );
+                    } else {
+                        ui.label(
+                            RichText::new("Status history")
+                                .small()
+                                .strong()
+                                .color(Color32::from_gray(170)),
+                        );
+                        for e in events {
+                            ui.label(
+                                RichText::new(format!("  {}  {}", e.created_at, e.event))
+                                    .small()
+                                    .color(Color32::from_gray(140)),
+                            );
+                        }
+                    }
                     ui.add_space(4.0);
                     ui.separator();
                 }
