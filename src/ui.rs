@@ -111,6 +111,7 @@ struct CameraView {
     zone: [f32; 4],
     show_zone: bool,
     ptz_url: String,
+    group: String,
     show_ptz: bool,
     schedule: Schedule,
     show_schedule: bool,
@@ -142,6 +143,7 @@ impl CameraView {
             zone: [0.0, 0.0, 1.0, 1.0],
             show_zone: false,
             ptz_url: String::new(),
+            group: "Ungrouped".to_string(),
             show_ptz: false,
             schedule: Schedule::default(),
             show_schedule: false,
@@ -211,6 +213,7 @@ pub struct RustWatchApp {
     record_format: RecordFormat,
     show_format_help: bool,
     add_name: String,
+    add_group: String,
     add_kind: CameraKind,
     add_source: String,
     add_ptz_url: String,
@@ -226,6 +229,7 @@ pub struct RustWatchApp {
     // Current page in the sidebar + window maximized state
     page: Page,
     maximized: bool,
+    group_filter: String,
     recording_files: Vec<std::path::PathBuf>,
     recordings_error: Option<String>,
     timeline_selected: Option<std::path::PathBuf>,
@@ -327,6 +331,7 @@ impl RustWatchApp {
             record_format: RecordFormat::Mkv,
             show_format_help: false,
             add_name: String::new(),
+            add_group: String::new(),
             add_kind: CameraKind::TestPattern,
             add_source: String::new(),
             add_ptz_url: String::new(),
@@ -343,6 +348,7 @@ impl RustWatchApp {
             split_mb,
             page: Page::Cameras,
             maximized: true,
+            group_filter: "All".to_string(),
             recording_files: Vec::new(),
             recordings_error: None,
             timeline_selected: None,
@@ -568,6 +574,13 @@ impl RustWatchApp {
                         .map(|v| v == "1")
                         .unwrap_or(false);
                     view.stream.set_timestamp_overlay(view.timestamp_overlay);
+                    view.group = self
+                        .db
+                        .setting(&format!("group_{}", rec.id))
+                        .ok()
+                        .flatten()
+                        .filter(|s| !s.trim().is_empty())
+                        .unwrap_or_else(|| "Ungrouped".to_string());
                     view.schedule = self
                         .db
                         .setting(&format!("schedule_{}", rec.id))
@@ -1132,6 +1145,10 @@ impl RustWatchApp {
         if open_add {
             self.show_add = true;
             self.editing_camera = None;
+            self.add_name.clear();
+            self.add_group.clear();
+            self.add_source.clear();
+            self.add_ptz_url.clear();
             self.add_error = None;
             self.test_result = None;
             self.test_rx = None;
@@ -1139,9 +1156,35 @@ impl RustWatchApp {
             self.discover_rx = None;
         }
 
+        // Group filter: All, or one chip for each camera group.
+        let mut groups: Vec<String> = self.cameras.iter().map(|v| v.group.clone()).collect();
+        groups.sort();
+        groups.dedup();
+        if groups.iter().any(|g| g != "Ungrouped") || groups.len() > 1 {
+            ui.horizontal_wrapped(|ui| {
+                ui.label(RichText::new("Group:").color(Color32::from_gray(170)));
+                if ui
+                    .selectable_label(self.group_filter == "All", "All")
+                    .clicked()
+                {
+                    self.group_filter = "All".to_string();
+                }
+                for g in &groups {
+                    if ui
+                        .selectable_label(self.group_filter == *g, g)
+                        .clicked()
+                    {
+                        self.group_filter = g.clone();
+                    }
+                }
+            });
+        }
+        if self.group_filter != "All" && !groups.contains(&self.group_filter) {
+            self.group_filter = "All".to_string();
+        }
+
         ui.add_space(6.0);
-        let n = self.cameras.len();
-        if n == 0 {
+        if self.cameras.is_empty() {
             ui.vertical_centered(|ui| {
                 ui.add_space(70.0);
                 ui.label(RichText::new("No cameras configured").size(22.0).strong());
@@ -1152,6 +1195,21 @@ impl RustWatchApp {
                     ui.label("Ask an Admin to add camera sources.");
                 }
             });
+            return;
+        }
+        let visible: Vec<usize> = self
+            .cameras
+            .iter()
+            .enumerate()
+            .filter(|(_, v)| self.group_filter == "All" || v.group == self.group_filter)
+            .map(|(i, _)| i)
+            .collect();
+        let n = visible.len();
+        if n == 0 {
+            ui.label(
+                RichText::new("No cameras in this group.")
+                    .color(Color32::from_gray(160)),
+            );
             return;
         }
 
@@ -1167,7 +1225,7 @@ impl RustWatchApp {
                 ui.horizontal(|ui| {
                     for _ in 0..cols {
                         if idx < n {
-                            let i = idx;
+                            let i = visible[idx];
                             self.camera_tile(ui, i, Vec2::new(cell_w, cell_h));
                             idx += 1;
                         }
@@ -1740,6 +1798,7 @@ impl RustWatchApp {
                 source
             };
             self.add_ptz_url = self.cameras[idx].ptz_url.clone();
+            self.add_group = self.cameras[idx].group.clone();
             self.add_error = None;
             self.test_result = None;
             self.discovered.clear();
@@ -2066,6 +2125,13 @@ impl RustWatchApp {
                         .map(|v| v == "1")
                         .unwrap_or(false);
                     view.stream.set_timestamp_overlay(view.timestamp_overlay);
+                    view.group = self
+                        .db
+                        .setting(&format!("group_{}", rec.id))
+                        .ok()
+                        .flatten()
+                        .filter(|s| !s.trim().is_empty())
+                        .unwrap_or_else(|| "Ungrouped".to_string());
                     self.cameras.push(view);
                     added += 1;
                 }
@@ -2780,6 +2846,14 @@ impl RustWatchApp {
                 );
 
                 ui.add_space(8.0);
+                ui.label("Group (optional)");
+                ui.add(
+                    egui::TextEdit::singleline(&mut self.add_group)
+                        .desired_width(f32::INFINITY)
+                        .hint_text("Ungrouped"),
+                );
+
+                ui.add_space(8.0);
                 ui.label("Source type");
                 ui.horizontal(|ui| {
                     ui.selectable_value(
@@ -2967,6 +3041,7 @@ impl RustWatchApp {
             CameraKind::Rtsp | CameraKind::VideoFile => source,
         };
         let ptz_url = self.add_ptz_url.trim().to_string();
+        let group = normalize_group(&self.add_group);
 
         // Edit an existing camera: save it and restart its stream.
         if let Some(id) = self.editing_camera {
@@ -2987,7 +3062,9 @@ impl RustWatchApp {
                         stream.set_split(self.split_minutes, self.split_mb);
                         let mut view = CameraView::new(stream);
                         view.ptz_url = ptz_url.clone();
+                        view.group = group.clone();
                         self.cameras[pos] = view;
+                        let _ = self.db.set_setting(&format!("group_{id}"), &group);
                     }
                     let actor = self
                         .session
@@ -2998,6 +3075,7 @@ impl RustWatchApp {
                         .db
                         .log_action(&actor, "camera_edit", &format!("Saved camera '{name}'"));
                     self.add_name.clear();
+                    self.add_group.clear();
                     self.add_source.clear();
                     self.add_ptz_url.clear();
                     self.add_error = None;
@@ -3026,7 +3104,9 @@ impl RustWatchApp {
                 stream.set_split(self.split_minutes, self.split_mb);
                 let mut view = CameraView::new(stream);
                 view.ptz_url = rec.ptz_url.clone();
+                view.group = group.clone();
                 self.cameras.push(view);
+                let _ = self.db.set_setting(&format!("group_{}", rec.id), &group);
                 let actor = self
                     .session
                     .as_ref()
@@ -3036,6 +3116,7 @@ impl RustWatchApp {
                     .db
                     .log_action(&actor, "camera_add", &format!("Added camera '{}'", rec.name));
                 self.add_name.clear();
+                self.add_group.clear();
                 self.add_source.clear();
                 self.add_ptz_url.clear();
                 self.add_error = None;
@@ -3111,6 +3192,15 @@ impl eframe::App for RustWatchApp {
 // ---------------------------------------------------------------------------
 // Small helpers
 // ---------------------------------------------------------------------------
+
+fn normalize_group(s: &str) -> String {
+    let t = s.trim();
+    if t.is_empty() {
+        "Ungrouped".to_string()
+    } else {
+        t.chars().take(32).collect()
+    }
+}
 
 fn nav_item(ui: &mut egui::Ui, page: &mut Page, target: Page) {
     let selected = *page == target;
