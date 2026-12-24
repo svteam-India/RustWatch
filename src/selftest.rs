@@ -68,11 +68,8 @@ fn test_app(db_path: &Path) -> RustWatchApp {
         discover_rx: None,
         discovered: Vec::new(),
         maximize_pending: false,
-        show_users: false,
-        show_audit: false,
-        show_gallery: false,
-        show_recordings: false,
-        show_health: false,
+        page: Page::Cameras,
+        maximized: false,
         recording_files: Vec::new(),
         recordings_error: None,
         gallery_files: Vec::new(),
@@ -113,7 +110,7 @@ fn selftest_auth_and_users_panel() {
     println!("SELFTEST: setup created admin and entered dashboard");
 
     // Users panel: create Operator
-    app.show_users = true;
+    app.page = Page::Users;
     app.new_user_name = "op1".into();
     app.new_user_pass = "op1-pass".into();
     app.new_user_role = Role::Operator;
@@ -174,7 +171,7 @@ fn selftest_auth_and_users_panel() {
     app.lock_session(None);
     assert_eq!(app.screen, Screen::Login);
     assert!(app.session.is_none());
-    assert!(!app.show_users);
+    assert_eq!(app.page, Page::Cameras);
 
     app.form_user = "op1".into();
     app.form_pass = "bad-pass".into();
@@ -857,15 +854,16 @@ fn selftest_tile_layout_positions() {
     assert!(record.x > snapshot.x + 80.0, "Record overlaps Snapshot");
     assert!(edit.x > record.x + 80.0, "Edit overlaps Record");
     assert!(delete.x > edit.x + 60.0, "Delete overlaps Edit");
-    // Tile 1 ends at about half the window width (2x2 grid).
+    // Tile 1 ends at about half of the main area (2x2 grid, sidebar on the left).
     assert!(
-        delete.x < 800.0,
+        delete.x < 900.0,
         "Delete is outside the first tile: {delete:?}"
     );
-    // Top bar: username, then + Add Camera, Users, Lock Screen from left to right.
+    // New layout: sidebar on the left holds Users and Lock Screen; the cameras
+    // toolbar with + Add Camera sits in the main content area.
     assert!(
-        add.x > 1000.0 && users.x > add.x + 60.0 && lock.x > users.x + 40.0,
-        "top bar button order or position is wrong: add={add:?} users={users:?} lock={lock:?}"
+        users.x < 200.0 && lock.x < 200.0 && add.x > 200.0,
+        "sidebar/cameras toolbar position is wrong: add={add:?} users={users:?} lock={lock:?}"
     );
 
     // Recording format selector: MKV default, MP4 selectable, set on the stream.
@@ -1192,7 +1190,7 @@ fn selftest_ui_screens_render() {
     assert_eq!(app.screen, Screen::Dashboard);
 
     // 3. Users panel on the dashboard (Admin)
-    app.show_users = true;
+    app.page = Page::Users;
     let n = frame(&mut app);
     println!("SELFTEST: dashboard + users panel shapes = {n}");
     assert!(n > 0);
@@ -1205,7 +1203,7 @@ fn selftest_ui_screens_render() {
     assert!(app.new_user_error.is_none(), "{:?}", app.new_user_error);
     let n = frame(&mut app);
     assert!(n > 0);
-    app.show_users = false;
+    app.page = Page::Cameras;
 
     // 4. Add-camera dialog
     app.show_add = true;

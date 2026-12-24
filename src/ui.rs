@@ -57,6 +57,39 @@ enum Screen {
     Dashboard,
 }
 
+/// Main pages shown from the left navigation sidebar.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Page {
+    Cameras,
+    Recordings,
+    Snapshots,
+    Health,
+    Users,
+    Audit,
+    Settings,
+}
+
+impl Page {
+    fn title(self) -> &'static str {
+        match self {
+            Page::Cameras => "Cameras",
+            Page::Recordings => "Recordings",
+            Page::Snapshots => "Snapshots",
+            Page::Health => "Health",
+            Page::Users => "Users",
+            Page::Audit => "Audit",
+            Page::Settings => "Settings",
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+enum WinGlyph {
+    Minimize,
+    Maximize,
+    Close,
+}
+
 struct Session {
     user: User,
     last_activity: Instant,
@@ -182,12 +215,9 @@ pub struct RustWatchApp {
     // Ask the window manager once, after start-up, to fill the screen.
     maximize_pending: bool,
 
-    // Users panel (Admin only)
-    show_users: bool,
-    show_audit: bool,
-    show_gallery: bool,
-    show_recordings: bool,
-    show_health: bool,
+    // Current page in the sidebar + window maximized state
+    page: Page,
+    maximized: bool,
     recording_files: Vec<std::path::PathBuf>,
     recordings_error: Option<String>,
     gallery_files: Vec<std::path::PathBuf>,
@@ -284,11 +314,8 @@ impl RustWatchApp {
             logo_texture,
             dark_theme,
             filename_template,
-            show_users: false,
-            show_audit: false,
-            show_gallery: false,
-            show_recordings: false,
-            show_health: false,
+            page: Page::Cameras,
+            maximized: true,
             recording_files: Vec::new(),
             recordings_error: None,
             gallery_files: Vec::new(),
@@ -472,7 +499,7 @@ impl RustWatchApp {
         self.editing_camera = None;
         self.confirm_delete = None;
         self.show_format_help = false;
-        self.show_users = false;
+        self.page = Page::Cameras;
         self.new_user_name.clear();
         self.new_user_pass.clear();
         self.new_user_error = None;
@@ -526,10 +553,18 @@ impl RustWatchApp {
         self.editing_camera = None;
         self.confirm_delete = None;
         self.show_format_help = false;
-        self.show_users = false;
+        self.page = Page::Cameras;
         self.new_user_name.clear();
         self.new_user_pass.clear();
         self.new_user_error = None;
+    }
+
+    fn apply_theme(&mut self, dark: bool, ctx: &egui::Context) {
+        self.dark_theme = dark;
+        ctx.set_visuals(if dark { egui::Visuals::dark() } else { egui::Visuals::light() });
+        let _ = self
+            .db
+            .set_setting("theme", if dark { "dark" } else { "light" });
     }
 
     fn check_auto_lock(&mut self, ctx: &egui::Context) {
@@ -555,6 +590,7 @@ impl RustWatchApp {
     // -----------------------------------------------------------------------
 
     fn ui_setup(&mut self, ctx: &egui::Context) {
+        self.title_bar(ctx, "Setup");
         let mut submit = false;
         // A centered card that is only as tall as its content.
         egui::Area::new(egui::Id::new("setup_card"))
@@ -651,6 +687,7 @@ impl RustWatchApp {
     // -----------------------------------------------------------------------
 
     fn ui_login(&mut self, ctx: &egui::Context) {
+        self.title_bar(ctx, "Login");
         let mut submit = false;
         // A centered card that is only as tall as its content.
         egui::Area::new(egui::Id::new("login_card"))
@@ -752,134 +789,12 @@ impl RustWatchApp {
             None => return,
         };
 
-        let mut layout = self.layout;
         let mut lock = ctx.input(|i| i.modifiers.ctrl && i.key_pressed(egui::Key::L));
-        let mut open_add = false;
-        let mut open_users = false;
-        let mut open_audit = false;
-        let mut open_gallery = false;
-        let mut open_recordings = false;
-        let mut open_health = false;
         let mut dismiss_update = false;
         let mut open_release = false;
-
-        egui::TopBottomPanel::top("top_bar").show(ctx, |ui| {
-            ui.add_space(4.0);
-            ui.horizontal(|ui| {
-                if let Some(tex) = &self.logo_texture {
-                    ui.add(egui::Image::new(tex).max_size(Vec2::new(28.0, 28.0)));
-                }
-                ui.label(RichText::new("RustWatch").size(20.0).strong());
-                ui.separator();
-                for l in [GridLayout::One, GridLayout::Two, GridLayout::Three] {
-                    ui.selectable_value(&mut layout, l, l.label());
-                }
-                if role.can_operate() {
-                    ui.separator();
-                    ui.label(RichText::new("Record:").color(Color32::from_gray(170)));
-                    ui.selectable_value(&mut self.record_format, RecordFormat::Mkv, "MKV")
-                        .on_hover_text(format!(
-                            "MKV pros: {} Cons: {}",
-                            RecordFormat::Mkv.pros().join(" "),
-                            RecordFormat::Mkv.cons().join(" ")
-                        ));
-                    ui.selectable_value(&mut self.record_format, RecordFormat::Mp4, "MP4")
-                        .on_hover_text(format!(
-                            "MP4 pros: {} Cons: {}",
-                            RecordFormat::Mp4.pros().join(" "),
-                            RecordFormat::Mp4.cons().join(" ")
-                        ));
-                    if ui
-                        .button("?")
-                        .on_hover_text("Compare MKV and MP4")
-                        .clicked()
-                    {
-                        self.show_format_help = true;
-                    }
-                }
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if ui.button("Recordings").clicked() {
-                        open_recordings = true;
-                    }
-                    if ui.button("Health").clicked() {
-                        open_health = true;
-                    }
-                    if ui.button("Snapshots").clicked() {
-                        open_gallery = true;
-                    }
-                    let theme_label = if self.dark_theme { "Light Theme" } else { "Dark Theme" };
-                    if ui.button(theme_label).clicked() {
-                        self.dark_theme = !self.dark_theme;
-                        ctx.set_visuals(if self.dark_theme {
-                            egui::Visuals::dark()
-                        } else {
-                            egui::Visuals::light()
-                        });
-                        let _ = self.db.set_setting(
-                            "theme",
-                            if self.dark_theme { "dark" } else { "light" },
-                        );
-                    }
-                    if ui
-                        .button("Lock Screen")
-                        .on_hover_text("Shortcut: Ctrl+L")
-                        .clicked()
-                    {
-                        lock = true;
-                    }
-                    if role.can_manage_cameras() {
-                        if ui.button("Audit").clicked() {
-                            open_audit = true;
-                        }
-                        if ui.button("Users").clicked() {
-                            open_users = true;
-                            self.new_user_error = None;
-                        }
-                        if ui.button("+ Add Camera").clicked() {
-                            open_add = true;
-                        }
-                    }
-                    ui.separator();
-                    ui.label(
-                        RichText::new(format!("{}  [{}]", username, role))
-                            .strong()
-                            .color(ACCENT),
-                    );
-                });
-            });
-            ui.add_space(4.0);
-        });
-        self.layout = layout;
-        for view in &mut self.cameras {
-            view.stream.set_record_format(self.record_format);
-        }
-
-        if open_add {
-            self.show_add = true;
-            self.editing_camera = None;
-            self.add_error = None;
-            self.test_result = None;
-            self.test_rx = None;
-            self.discovered.clear();
-            self.discover_rx = None;
-        }
-        if open_users && role.can_manage_cameras() {
-            self.show_users = true;
-        }
-        if open_audit && role.can_manage_cameras() {
-            self.show_audit = true;
-        }
-        if open_gallery {
-            self.refresh_gallery();
-            self.show_gallery = true;
-        }
-        if open_recordings {
-            self.refresh_recordings();
-            self.show_recordings = true;
-        }
-        if open_health {
-            self.show_health = true;
-        }
+        let title = self.active_title();
+        self.title_bar(ctx, &title);
+        self.nav_sidebar(ctx, role, username, &mut lock);
 
         // Expire old notices.
         if let Some((_, t)) = &self.notice {
@@ -919,52 +834,20 @@ impl RustWatchApp {
         }
 
         egui::CentralPanel::default().show(ctx, |ui| {
-            let n = self.cameras.len();
-            if n == 0 {
-                ui.vertical_centered(|ui| {
-                    ui.add_space(70.0);
-                    ui.label(RichText::new("No cameras configured").size(22.0).strong());
-                    ui.add_space(6.0);
-                    if role.can_manage_cameras() {
-                        ui.label("Click '+ Add Camera' in the top bar to add a Test Pattern, RTSP URL, or video file.");
-                    } else {
-                        ui.label("Ask an Admin to add camera sources.");
-                    }
-                });
-                return;
+            match self.page {
+                Page::Cameras => self.cameras_page(ui, role),
+                Page::Recordings => self.recordings_page(ui),
+                Page::Snapshots => self.gallery_page(ui),
+                Page::Health => self.health_page(ui),
+                Page::Users => self.users_page(ui, role),
+                Page::Audit => self.audit_page(ui, role),
+                Page::Settings => self.settings_page(ui, role),
             }
-
-            let cols = self.layout.cols();
-            let spacing = 8.0;
-            let avail = ui.available_size();
-            let cell_w = ((avail.x - spacing * (cols as f32 - 1.0)) / cols as f32).max(220.0);
-            let cell_h = ((avail.y - spacing * (cols as f32 - 1.0)) / cols as f32).max(300.0);
-
-            egui::ScrollArea::vertical().show(ui, |ui| {
-                let mut idx = 0;
-                while idx < n {
-                    ui.horizontal(|ui| {
-                        for _ in 0..cols {
-                            if idx < n {
-                                let i = idx;
-                                self.camera_tile(ui, i, Vec2::new(cell_w, cell_h));
-                                idx += 1;
-                            }
-                        }
-                    });
-                    ui.add_space(spacing);
-                }
-            });
         });
 
         self.add_camera_window(ctx);
         self.delete_confirm_window(ctx, role);
         self.format_help_window(ctx);
-        self.users_window(ctx, role);
-        self.audit_window(ctx, role);
-        self.gallery_window(ctx);
-        self.recordings_window(ctx);
-        self.health_window(ctx);
         self.motion_zone_window(ctx);
         self.ptz_window(ctx);
         self.schedule_window(ctx);
@@ -976,6 +859,351 @@ impl RustWatchApp {
             self.lock_session(Some("Screen locked.".to_string()));
         } else if self.screen == Screen::Dashboard {
             self.check_auto_lock(ctx);
+        }
+    }
+
+    // -----------------------------------------------------------------------
+    // Title bar, sidebar and pages
+    // -----------------------------------------------------------------------
+
+    /// Title text for the top pill: the open popup, or the current page name.
+    fn active_title(&self) -> String {
+        if self.screen == Screen::Setup {
+            return "Setup".to_string();
+        }
+        if self.screen == Screen::Login {
+            return "Login".to_string();
+        }
+        if self.show_add {
+            return if self.editing_camera.is_some() {
+                "Edit Camera"
+            } else {
+                "Add Camera"
+            }
+            .to_string();
+        }
+        if self.confirm_delete.is_some() {
+            return "Delete Camera".to_string();
+        }
+        if self.show_format_help {
+            return "Recording Format".to_string();
+        }
+        if let Some(v) = self.cameras.iter().find(|v| v.show_zone) {
+            return format!("Motion Zone - {}", v.stream.source.name);
+        }
+        if let Some(v) = self.cameras.iter().find(|v| v.show_ptz) {
+            return format!("PTZ - {}", v.stream.source.name);
+        }
+        if let Some(v) = self.cameras.iter().find(|v| v.show_schedule) {
+            return format!("Schedule - {}", v.stream.source.name);
+        }
+        self.page.title().to_string()
+    }
+
+    /// Custom title bar: logo + current page/popup pill, then the window buttons.
+    fn title_bar(&mut self, ctx: &egui::Context, title: &str) {
+        let logo = self.logo_texture.clone();
+        let dark = self.dark_theme;
+        let maxed = self.maximized;
+        let bar_bg = if dark {
+            Color32::from_rgb(20, 22, 27)
+        } else {
+            Color32::from_rgb(226, 229, 235)
+        };
+        let pill_bg = if dark {
+            Color32::from_rgb(45, 48, 58)
+        } else {
+            Color32::from_rgb(204, 209, 219)
+        };
+        let mut toggle_max = false;
+        let mut minimize = false;
+        let mut close = false;
+        egui::TopBottomPanel::top("title_bar")
+            .exact_height(36.0)
+            .frame(
+                egui::Frame::new()
+                    .fill(bar_bg)
+                    .inner_margin(egui::Margin::symmetric(10, 4)),
+            )
+            .show(ctx, |ui| {
+                let bar = ui.max_rect();
+                let drag_rect = egui::Rect::from_min_max(
+                    bar.min,
+                    egui::pos2((bar.max.x - 130.0).max(bar.min.x), bar.max.y),
+                );
+                let drag = ui.interact(
+                    drag_rect,
+                    egui::Id::new("title_bar_drag"),
+                    Sense::click_and_drag(),
+                );
+                if drag.drag_started() {
+                    ctx.send_viewport_cmd(egui::ViewportCommand::StartDrag);
+                }
+                if drag.double_clicked() {
+                    toggle_max = true;
+                }
+                ui.horizontal_centered(|ui| {
+                    if let Some(tex) = &logo {
+                        ui.add(egui::Image::new(tex).max_size(Vec2::new(20.0, 20.0)));
+                    }
+                    egui::Frame::new()
+                        .fill(pill_bg)
+                        .corner_radius(CornerRadius::same(6))
+                        .inner_margin(egui::Margin::symmetric(10, 3))
+                        .show(ui, |ui| {
+                            ui.label(RichText::new(title).strong().size(14.0));
+                        });
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        ui.spacing_mut().item_spacing.x = 2.0;
+                        if window_button(ui, WinGlyph::Close, "Close") {
+                            close = true;
+                        }
+                        let max_tip = if maxed { "Restore" } else { "Maximize" };
+                        if window_button(ui, WinGlyph::Maximize, max_tip) {
+                            toggle_max = true;
+                        }
+                        if window_button(ui, WinGlyph::Minimize, "Minimize") {
+                            minimize = true;
+                        }
+                    });
+                });
+            });
+        if minimize {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true));
+        }
+        if close {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+        }
+        if toggle_max {
+            self.maximized = !self.maximized;
+            ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(self.maximized));
+        }
+        if !self.maximized {
+            window_resize_edges(ctx);
+        }
+    }
+
+    fn nav_sidebar(&mut self, ctx: &egui::Context, role: Role, username: String, lock: &mut bool) {
+        egui::SidePanel::left("nav_sidebar")
+            .exact_width(176.0)
+            .resizable(false)
+            .show(ctx, |ui| {
+                ui.add_space(8.0);
+                let old_page = self.page;
+                nav_item(ui, &mut self.page, Page::Cameras);
+                nav_item(ui, &mut self.page, Page::Recordings);
+                nav_item(ui, &mut self.page, Page::Snapshots);
+                nav_item(ui, &mut self.page, Page::Health);
+                if role.can_manage_cameras() {
+                    nav_item(ui, &mut self.page, Page::Users);
+                    nav_item(ui, &mut self.page, Page::Audit);
+                }
+                nav_item(ui, &mut self.page, Page::Settings);
+                if self.page != old_page {
+                    match self.page {
+                        Page::Recordings => self.refresh_recordings(),
+                        Page::Snapshots => self.refresh_gallery(),
+                        _ => {}
+                    }
+                }
+                ui.with_layout(Layout::bottom_up(Align::LEFT), |ui| {
+                    ui.add_space(8.0);
+                    if ui
+                        .add(
+                            egui::Button::new("Lock Screen")
+                                .min_size(Vec2::new(ui.available_width(), 28.0)),
+                        )
+                        .on_hover_text("Shortcut: Ctrl+L")
+                        .clicked()
+                    {
+                        *lock = true;
+                    }
+                    let theme_label = if self.dark_theme { "Light Theme" } else { "Dark Theme" };
+                    if ui
+                        .add(
+                            egui::Button::new(theme_label)
+                                .min_size(Vec2::new(ui.available_width(), 28.0)),
+                        )
+                        .clicked()
+                    {
+                        self.apply_theme(!self.dark_theme, ctx);
+                    }
+                    ui.add_space(4.0);
+                    ui.label(
+                        RichText::new(format!("{}  [{}]", username, role))
+                            .strong()
+                            .color(ACCENT),
+                    );
+                    ui.separator();
+                });
+            });
+    }
+
+    fn cameras_page(&mut self, ui: &mut egui::Ui, role: Role) {
+        let mut layout = self.layout;
+        let mut open_add = false;
+        ui.horizontal_wrapped(|ui| {
+            ui.label(RichText::new("Layout:").color(Color32::from_gray(170)));
+            for l in [GridLayout::One, GridLayout::Two, GridLayout::Three] {
+                ui.selectable_value(&mut layout, l, l.label());
+            }
+            if role.can_operate() {
+                ui.separator();
+                ui.label(RichText::new("Record:").color(Color32::from_gray(170)));
+                ui.selectable_value(&mut self.record_format, RecordFormat::Mkv, "MKV")
+                    .on_hover_text(format!(
+                        "MKV pros: {} Cons: {}",
+                        RecordFormat::Mkv.pros().join(" "),
+                        RecordFormat::Mkv.cons().join(" ")
+                    ));
+                ui.selectable_value(&mut self.record_format, RecordFormat::Mp4, "MP4")
+                    .on_hover_text(format!(
+                        "MP4 pros: {} Cons: {}",
+                        RecordFormat::Mp4.pros().join(" "),
+                        RecordFormat::Mp4.cons().join(" ")
+                    ));
+                if ui
+                    .button("?")
+                    .on_hover_text("Compare MKV and MP4")
+                    .clicked()
+                {
+                    self.show_format_help = true;
+                }
+            }
+            if role.can_manage_cameras() {
+                ui.separator();
+                if ui.button("+ Add Camera").clicked() {
+                    open_add = true;
+                }
+            }
+        });
+        self.layout = layout;
+        for view in &mut self.cameras {
+            view.stream.set_record_format(self.record_format);
+        }
+        if open_add {
+            self.show_add = true;
+            self.editing_camera = None;
+            self.add_error = None;
+            self.test_result = None;
+            self.test_rx = None;
+            self.discovered.clear();
+            self.discover_rx = None;
+        }
+
+        ui.add_space(6.0);
+        let n = self.cameras.len();
+        if n == 0 {
+            ui.vertical_centered(|ui| {
+                ui.add_space(70.0);
+                ui.label(RichText::new("No cameras configured").size(22.0).strong());
+                ui.add_space(6.0);
+                if role.can_manage_cameras() {
+                    ui.label("Click '+ Add Camera' above to add a Test Pattern, RTSP URL, or video file.");
+                } else {
+                    ui.label("Ask an Admin to add camera sources.");
+                }
+            });
+            return;
+        }
+
+        let cols = self.layout.cols();
+        let spacing = 8.0;
+        let avail = ui.available_size();
+        let cell_w = ((avail.x - spacing * (cols as f32 - 1.0)) / cols as f32).max(220.0);
+        let cell_h = ((avail.y - spacing * (cols as f32 - 1.0)) / cols as f32).max(300.0);
+
+        egui::ScrollArea::vertical().show(ui, |ui| {
+            let mut idx = 0;
+            while idx < n {
+                ui.horizontal(|ui| {
+                    for _ in 0..cols {
+                        if idx < n {
+                            let i = idx;
+                            self.camera_tile(ui, i, Vec2::new(cell_w, cell_h));
+                            idx += 1;
+                        }
+                    }
+                });
+                ui.add_space(spacing);
+            }
+        });
+    }
+
+    fn settings_page(&mut self, ui: &mut egui::Ui, role: Role) {
+        let mut template_changed = false;
+        let mut export_cams = false;
+        let mut import_cams = false;
+        let mut new_theme: Option<bool> = None;
+        let ctx = ui.ctx().clone();
+        egui::ScrollArea::vertical().show(ui, |ui| {
+            ui.set_max_width(720.0);
+            ui.label(RichText::new("Appearance").strong().size(16.0));
+            ui.add_space(4.0);
+            ui.horizontal(|ui| {
+                ui.label("Theme:");
+                if ui.selectable_label(self.dark_theme, "Dark").clicked() && !self.dark_theme {
+                    new_theme = Some(true);
+                }
+                if ui.selectable_label(!self.dark_theme, "Light").clicked() && self.dark_theme {
+                    new_theme = Some(false);
+                }
+            });
+            ui.add_space(12.0);
+            ui.separator();
+            ui.add_space(8.0);
+            if role.can_manage_cameras() {
+                ui.label(RichText::new("Recording file name template").strong());
+                if ui
+                    .add(
+                        egui::TextEdit::singleline(&mut self.filename_template)
+                            .desired_width(f32::INFINITY),
+                    )
+                    .changed()
+                {
+                    template_changed = true;
+                }
+                ui.label(
+                    RichText::new("Tokens: {camera}, {date}, {time}, {datetime}")
+                        .small()
+                        .color(Color32::from_gray(150)),
+                );
+                ui.add_space(12.0);
+                ui.separator();
+                ui.add_space(8.0);
+                ui.label(RichText::new("Backup cameras").strong());
+                ui.label(
+                    RichText::new("Export or import the camera list as a text file in the data folder.")
+                        .small()
+                        .color(Color32::from_gray(150)),
+                );
+                ui.horizontal(|ui| {
+                    if ui.button("Export Cameras").clicked() {
+                        export_cams = true;
+                    }
+                    if ui.button("Import Cameras").clicked() {
+                        import_cams = true;
+                    }
+                });
+            } else {
+                ui.label(
+                    RichText::new("Only an Admin can change recording settings.")
+                        .small()
+                        .color(Color32::from_gray(150)),
+                );
+            }
+        });
+        if let Some(dark) = new_theme {
+            self.apply_theme(dark, &ctx);
+        }
+        if template_changed {
+            self.apply_filename_template();
+        }
+        if export_cams {
+            self.export_cameras();
+        }
+        if import_cams {
+            self.import_cameras();
         }
     }
 
@@ -1508,149 +1736,72 @@ impl RustWatchApp {
     // Users panel (Admin only)
     // -----------------------------------------------------------------------
 
-    fn users_window(&mut self, ctx: &egui::Context, role: Role) {
-        if !self.show_users || !role.can_manage_cameras() {
+    fn users_page(&mut self, ui: &mut egui::Ui, role: Role) {
+        if self.page != Page::Users || !role.can_manage_cameras() {
             return;
         }
-        let mut open = true;
         let mut submit = false;
-        let mut close = false;
-        let mut export_cams = false;
-        let mut import_cams = false;
-        let mut template_changed = false;
-
-        egui::Window::new("Users")
-            .open(&mut open)
-            .collapsible(false)
-            .resizable(false)
-            .anchor(Align2::CENTER_CENTER, [0.0, 0.0])
-            .show(ctx, |ui| {
-                ui.set_width(420.0);
-
-                ui.label(RichText::new("Accounts").strong());
-                ui.add_space(4.0);
-                match self.db.users() {
-                    Ok(users) => {
-                        for u in &users {
-                            ui.horizontal(|ui| {
-                                ui.label(RichText::new(&u.username).strong());
-                                ui.label(RichText::new(format!("[{}]", u.role)).color(ACCENT));
-                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                    ui.label(
-                                        RichText::new(format!("created {}", u.created_at))
-                                            .small()
-                                            .color(Color32::from_gray(140)),
-                                    );
-                                });
+        egui::ScrollArea::vertical().show(ui, |ui| {
+            ui.set_max_width(480.0);
+            ui.label(RichText::new("Accounts").strong().size(16.0));
+            ui.add_space(4.0);
+            match self.db.users() {
+                Ok(users) => {
+                    for u in &users {
+                        ui.horizontal(|ui| {
+                            ui.label(RichText::new(&u.username).strong());
+                            ui.label(RichText::new(format!("[{}]", u.role)).color(ACCENT));
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                ui.label(
+                                    RichText::new(format!("created {}", u.created_at))
+                                        .small()
+                                        .color(Color32::from_gray(140)),
+                                );
                             });
-                        }
-                    }
-                    Err(e) => {
-                        ui.colored_label(MOTION_RED, format!("Could not load users: {e}"));
+                        });
                     }
                 }
-
-                ui.add_space(10.0);
-                ui.separator();
-                ui.add_space(6.0);
-                ui.label(RichText::new("Add Operator or Viewer account").strong());
-                ui.add_space(4.0);
-
-                form_field(ui, "Username", &mut self.new_user_name, false);
-                ui.add_space(6.0);
-                form_field(ui, "Password", &mut self.new_user_pass, true);
-
-                ui.add_space(8.0);
-                ui.label("Role");
-                ui.horizontal(|ui| {
-                    ui.selectable_value(&mut self.new_user_role, Role::Operator, "Operator");
-                    ui.selectable_value(&mut self.new_user_role, Role::Viewer, "Viewer");
-                });
-                let role_note = match self.new_user_role {
-                    Role::Operator => "Can view, take snapshots and toggle recording.",
-                    Role::Viewer => "Can view the camera grid only.",
-                    Role::Admin => "",
-                };
-                ui.label(
-                    RichText::new(role_note)
-                        .small()
-                        .color(Color32::from_gray(150)),
-                );
-
-                if let Some(err) = &self.new_user_error {
-                    ui.add_space(8.0);
-                    ui.colored_label(MOTION_RED, err);
+                Err(e) => {
+                    ui.colored_label(MOTION_RED, format!("Could not load users: {e}"));
                 }
-
-                ui.add_space(12.0);
-                ui.horizontal(|ui| {
-                    let label = format!("Create {} Account", self.new_user_role);
-                    let button = egui::Button::new(RichText::new(label).strong())
-                        .fill(Color32::from_rgb(38, 96, 160));
-                    if ui.add(button).clicked() {
-                        submit = true;
-                    }
-                    if ui.button("Close").clicked() {
-                        close = true;
-                    }
-                });
-                if ui.input(|i| i.key_pressed(egui::Key::Enter)) {
-                    submit = true;
-                }
-
-                ui.add_space(10.0);
-                ui.separator();
-                ui.add_space(6.0);
-                ui.label(RichText::new("Backup cameras").strong());
-                ui.label(
-                    RichText::new("Export or import the camera list as a text file in the data folder.")
-                        .small()
-                        .color(Color32::from_gray(150)),
-                );
-                ui.horizontal(|ui| {
-                    if ui.button("Export Cameras").clicked() {
-                        export_cams = true;
-                    }
-                    if ui.button("Import Cameras").clicked() {
-                        import_cams = true;
-                    }
-                });
-                ui.add_space(8.0);
-                ui.label(RichText::new("Recording file name template").strong());
-                if ui
-                    .add(
-                        egui::TextEdit::singleline(&mut self.filename_template)
-                            .desired_width(f32::INFINITY),
-                    )
-                    .changed()
-                {
-                    template_changed = true;
-                }
-                ui.label(
-                    RichText::new("Tokens: {camera}, {date}, {time}, {datetime}")
-                        .small()
-                        .color(Color32::from_gray(150)),
-                );
+            }
+            ui.add_space(12.0);
+            ui.separator();
+            ui.add_space(8.0);
+            ui.label(RichText::new("Add Operator or Viewer account").strong());
+            ui.add_space(4.0);
+            form_field(ui, "Username", &mut self.new_user_name, false);
+            ui.add_space(6.0);
+            form_field(ui, "Password", &mut self.new_user_pass, true);
+            ui.add_space(8.0);
+            ui.label("Role");
+            ui.horizontal(|ui| {
+                ui.selectable_value(&mut self.new_user_role, Role::Operator, "Operator");
+                ui.selectable_value(&mut self.new_user_role, Role::Viewer, "Viewer");
             });
-
-        if close {
-            open = false;
-        }
+            let role_note = match self.new_user_role {
+                Role::Operator => "Can view, take snapshots and toggle recording.",
+                Role::Viewer => "Can view the camera grid only.",
+                Role::Admin => "",
+            };
+            ui.label(RichText::new(role_note).small().color(Color32::from_gray(150)));
+            if let Some(err) = &self.new_user_error {
+                ui.add_space(8.0);
+                ui.colored_label(MOTION_RED, err);
+            }
+            ui.add_space(12.0);
+            let label = format!("Create {} Account", self.new_user_role);
+            let button = egui::Button::new(RichText::new(label).strong())
+                .fill(Color32::from_rgb(38, 96, 160));
+            if ui.add(button).clicked() {
+                submit = true;
+            }
+            if ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                submit = true;
+            }
+        });
         if submit {
             self.try_add_user();
-        }
-        if export_cams {
-            self.export_cameras();
-        }
-        if import_cams {
-            self.import_cameras();
-        }
-        if template_changed {
-            self.apply_filename_template();
-        }
-        if !open {
-            self.show_users = false;
-            self.new_user_error = None;
         }
     }
 
@@ -1793,85 +1944,68 @@ impl RustWatchApp {
         }
     }
 
-    fn gallery_window(&mut self, ctx: &egui::Context) {
-        if !self.show_gallery {
+    fn gallery_page(&mut self, ui: &mut egui::Ui) {
+        if self.page != Page::Snapshots {
             return;
         }
-        let mut open = true;
-        let mut close = false;
+        let ctx = ui.ctx().clone();
         let mut choose: Option<std::path::PathBuf> = None;
         let mut refresh = false;
-        egui::Window::new("Snapshot Gallery")
-            .open(&mut open)
-            .collapsible(false)
-            .resizable(true)
-            .anchor(Align2::CENTER_CENTER, [0.0, 0.0])
-            .show(ctx, |ui| {
-                ui.set_width(880.0);
-                ui.horizontal(|ui| {
-                    if ui.button("Refresh").clicked() {
-                        refresh = true;
-                    }
-                    if ui.button("Close").clicked() {
-                        close = true;
-                    }
-                    ui.label(
-                        RichText::new(format!("{} snapshot(s)", self.gallery_files.len()))
-                            .small()
-                            .color(Color32::from_gray(150)),
-                    );
-                });
-                ui.add_space(6.0);
-                ui.separator();
-                ui.add_space(6.0);
-                if let Some(err) = &self.gallery_error {
-                    ui.colored_label(MOTION_RED, err);
-                }
-                ui.horizontal(|ui| {
-                    ui.vertical(|ui| {
-                        ui.set_width(260.0);
-                        egui::ScrollArea::vertical()
-                            .id_salt("gallery_list")
-                            .max_height(420.0)
-                            .show(ui, |ui| {
-                                if self.gallery_files.is_empty() {
-                                    ui.label("No snapshots saved yet.");
-                                }
-                                for path in &self.gallery_files {
-                                    let name = path
-                                        .file_name()
-                                        .and_then(|n| n.to_str())
-                                        .unwrap_or("snapshot.png");
-                                    let selected =
-                                        self.gallery_selected.as_deref() == Some(path.as_path());
-                                    if ui.selectable_label(selected, name).clicked() {
-                                        choose = Some(path.clone());
-                                    }
-                                }
-                            });
-                    });
-                    ui.separator();
-                    ui.vertical(|ui| {
-                        ui.set_min_width(560.0);
-                        if let Some(tex) = &self.gallery_texture {
-                            ui.add(
-                                egui::Image::new(tex)
-                                    .max_size(Vec2::new(560.0, 440.0)),
-                            );
-                        } else {
-                            ui.label("Pick a snapshot to view it.");
+        ui.set_max_width(980.0);
+        ui.horizontal(|ui| {
+            if ui.button("Refresh").clicked() {
+                refresh = true;
+            }
+            ui.label(
+                RichText::new(format!("{} snapshot(s)", self.gallery_files.len()))
+                    .small()
+                    .color(Color32::from_gray(150)),
+            );
+        });
+        ui.add_space(6.0);
+        ui.separator();
+        ui.add_space(6.0);
+        if let Some(err) = &self.gallery_error {
+            ui.colored_label(MOTION_RED, err);
+        }
+        ui.horizontal(|ui| {
+            ui.vertical(|ui| {
+                ui.set_width(260.0);
+                egui::ScrollArea::vertical()
+                    .id_salt("gallery_list")
+                    .max_height(420.0)
+                    .show(ui, |ui| {
+                        if self.gallery_files.is_empty() {
+                            ui.label("No snapshots saved yet.");
+                        }
+                        for path in &self.gallery_files {
+                            let name = path
+                                .file_name()
+                                .and_then(|n| n.to_str())
+                                .unwrap_or("snapshot.png");
+                            let selected =
+                                self.gallery_selected.as_deref() == Some(path.as_path());
+                            if ui.selectable_label(selected, name).clicked() {
+                                choose = Some(path.clone());
+                            }
                         }
                     });
-                });
             });
+            ui.separator();
+            ui.vertical(|ui| {
+                ui.set_min_width(560.0);
+                if let Some(tex) = &self.gallery_texture {
+                    ui.add(egui::Image::new(tex).max_size(Vec2::new(560.0, 440.0)));
+                } else {
+                    ui.label("Pick a snapshot to view it.");
+                }
+            });
+        });
         if refresh {
             self.refresh_gallery();
         }
         if let Some(path) = choose {
-            self.load_gallery_image(ctx, &path);
-        }
-        if !open || close {
-            self.show_gallery = false;
+            self.load_gallery_image(&ctx, &path);
         }
     }
 
@@ -1894,75 +2028,63 @@ impl RustWatchApp {
         self.recording_files = files;
     }
 
-    fn recordings_window(&mut self, ctx: &egui::Context) {
-        if !self.show_recordings {
+    fn recordings_page(&mut self, ui: &mut egui::Ui) {
+        if self.page != Page::Recordings {
             return;
         }
-        let mut open = true;
-        let mut close = false;
         let mut refresh = false;
         let mut play: Option<std::path::PathBuf> = None;
         let mut open_folder = false;
-        egui::Window::new("Recordings")
-            .open(&mut open)
-            .collapsible(false)
-            .resizable(true)
-            .anchor(Align2::CENTER_CENTER, [0.0, 0.0])
-            .show(ctx, |ui| {
-                ui.set_width(720.0);
-                ui.horizontal(|ui| {
-                    if ui.button("Refresh").clicked() {
-                        refresh = true;
-                    }
-                    if ui.button("Open Folder").clicked() {
-                        open_folder = true;
-                    }
-                    if ui.button("Close").clicked() {
-                        close = true;
-                    }
-                    ui.label(
-                        RichText::new(format!("{} file(s)", self.recording_files.len()))
-                            .small()
-                            .color(Color32::from_gray(150)),
-                    );
-                });
-                ui.add_space(6.0);
-                ui.separator();
-                ui.add_space(6.0);
-                if let Some(err) = &self.recordings_error {
-                    ui.colored_label(MOTION_RED, err);
+        ui.set_max_width(820.0);
+        ui.horizontal(|ui| {
+            if ui.button("Refresh").clicked() {
+                refresh = true;
+            }
+            if ui.button("Open Folder").clicked() {
+                open_folder = true;
+            }
+            ui.label(
+                RichText::new(format!("{} file(s)", self.recording_files.len()))
+                    .small()
+                    .color(Color32::from_gray(150)),
+            );
+        });
+        ui.add_space(6.0);
+        ui.separator();
+        ui.add_space(6.0);
+        if let Some(err) = &self.recordings_error {
+            ui.colored_label(MOTION_RED, err);
+        }
+        egui::ScrollArea::vertical()
+            .id_salt("recordings_list")
+            .max_height(450.0)
+            .show(ui, |ui| {
+                if self.recording_files.is_empty() {
+                    ui.label("No recordings found yet.");
                 }
-                egui::ScrollArea::vertical()
-                    .id_salt("recordings_list")
-                    .max_height(400.0)
-                    .show(ui, |ui| {
-                        if self.recording_files.is_empty() {
-                            ui.label("No recordings found yet.");
-                        }
-                        for path in &self.recording_files {
-                            let name = path
-                                .file_name()
-                                .and_then(|n| n.to_str())
-                                .unwrap_or("recording");
-                            let size = std::fs::metadata(path)
-                                .map(|m| format!("{:.1} MB", m.len() as f64 / (1024.0 * 1024.0)))
-                                .unwrap_or_default();
-                            ui.horizontal(|ui| {
-                                ui.label(name);
-                                ui.label(
-                                    RichText::new(size)
-                                        .small()
-                                        .color(Color32::from_gray(150)),
-                                );
-                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                    if ui.button("Play").clicked() {
-                                        play = Some(path.clone());
-                                    }
-                                });
-                            });
-                            ui.separator();
-                        }
+                for path in &self.recording_files {
+                    let name = path
+                        .file_name()
+                        .and_then(|n| n.to_str())
+                        .unwrap_or("recording");
+                    let size = std::fs::metadata(path)
+                        .map(|m| format!("{:.1} MB", m.len() as f64 / (1024.0 * 1024.0)))
+                        .unwrap_or_default();
+                    ui.horizontal(|ui| {
+                        ui.label(name);
+                        ui.label(
+                            RichText::new(size)
+                                .small()
+                                .color(Color32::from_gray(150)),
+                        );
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            if ui.button("Play").clicked() {
+                                play = Some(path.clone());
+                            }
+                        });
                     });
+                    ui.separator();
+                }
             });
         if refresh {
             self.refresh_recordings();
@@ -1977,13 +2099,10 @@ impl RustWatchApp {
                 self.recordings_error = Some(e);
             }
         }
-        if !open || close {
-            self.show_recordings = false;
-        }
     }
 
-    fn health_window(&mut self, ctx: &egui::Context) {
-        if !self.show_health {
+    fn health_page(&mut self, ui: &mut egui::Ui) {
+        if self.page != Page::Health {
             return;
         }
         let rows: Vec<(String, String, u64, u32, String)> = self
@@ -1993,54 +2112,46 @@ impl RustWatchApp {
                 let st = v.stream.status();
                 (
                     v.stream.source.name.clone(),
-                    format!("{}{}", st.label(), if st.detail().is_empty() { String::new() } else { format!(": {}", st.detail()) }),
+                    format!(
+                        "{}{}",
+                        st.label(),
+                        if st.detail().is_empty() {
+                            String::new()
+                        } else {
+                            format!(": {}", st.detail())
+                        }
+                    ),
                     v.started_at.elapsed().as_secs(),
                     v.reconnects,
                     v.last_error.clone().unwrap_or_else(|| "none".to_string()),
                 )
             })
             .collect();
-        let mut open = true;
-        let mut close = false;
-        egui::Window::new("Camera Health")
-            .open(&mut open)
-            .collapsible(false)
-            .resizable(true)
-            .anchor(Align2::CENTER_CENTER, [0.0, 0.0])
-            .show(ctx, |ui| {
-                ui.set_width(760.0);
-                if rows.is_empty() {
-                    ui.label("No cameras configured.");
-                }
-                egui::ScrollArea::vertical()
-                    .id_salt("health_list")
-                    .max_height(400.0)
-                    .show(ui, |ui| {
-                        for (name, status, uptime, reconnects, last_error) in &rows {
-                            ui.horizontal(|ui| {
-                                ui.label(RichText::new(name).strong());
-                                ui.label(status);
-                            });
-                            ui.label(
-                                RichText::new(format!(
-                                    "Uptime: {}s   Reconnects: {}   Last error: {}",
-                                    uptime, reconnects, last_error
-                                ))
-                                .small()
-                                .color(Color32::from_gray(160)),
-                            );
-                            ui.add_space(4.0);
-                            ui.separator();
-                        }
+        ui.set_max_width(820.0);
+        if rows.is_empty() {
+            ui.label("No cameras configured.");
+        }
+        egui::ScrollArea::vertical()
+            .id_salt("health_list")
+            .max_height(450.0)
+            .show(ui, |ui| {
+                for (name, status, uptime, reconnects, last_error) in &rows {
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new(name).strong());
+                        ui.label(status);
                     });
-                ui.add_space(8.0);
-                if ui.button("Close").clicked() {
-                    close = true;
+                    ui.label(
+                        RichText::new(format!(
+                            "Uptime: {}s   Reconnects: {}   Last error: {}",
+                            uptime, reconnects, last_error
+                        ))
+                        .small()
+                        .color(Color32::from_gray(160)),
+                    );
+                    ui.add_space(4.0);
+                    ui.separator();
                 }
             });
-        if !open || close {
-            self.show_health = false;
-        }
     }
 
     fn schedule_window(&mut self, ctx: &egui::Context) {
@@ -2588,53 +2699,38 @@ impl RustWatchApp {
         }
     }
 
-    fn audit_window(&mut self, ctx: &egui::Context, role: Role) {
-        if !self.show_audit || !role.can_manage_cameras() {
+    fn audit_page(&mut self, ui: &mut egui::Ui, role: Role) {
+        if self.page != Page::Audit || !role.can_manage_cameras() {
             return;
         }
-        let mut open = true;
-        let mut close = false;
-        egui::Window::new("Audit Log")
-            .open(&mut open)
-            .collapsible(false)
-            .resizable(true)
-            .anchor(Align2::CENTER_CENTER, [0.0, 0.0])
-            .show(ctx, |ui| {
-                ui.set_width(720.0);
-                ui.label(
-                    RichText::new("Latest 200 actions")
-                        .small()
-                        .color(Color32::from_gray(150)),
-                );
-                ui.add_space(6.0);
-                match self.db.audit_entries(200) {
-                    Ok(entries) => {
-                        egui::ScrollArea::vertical()
-                            .max_height(420.0)
-                            .show(ui, |ui| {
-                                for e in entries {
-                                    ui.horizontal(|ui| {
-                                        ui.label(RichText::new(&e.created_at).monospace().small());
-                                        ui.label(RichText::new(&e.username).strong());
-                                        ui.label(RichText::new(&e.action).color(ACCENT));
-                                        ui.label(&e.detail);
-                                    });
-                                }
+        ui.set_max_width(980.0);
+        ui.label(
+            RichText::new("Latest 200 actions")
+                .small()
+                .color(Color32::from_gray(150)),
+        );
+        ui.add_space(6.0);
+        match self.db.audit_entries(200) {
+            Ok(entries) => {
+                egui::ScrollArea::vertical()
+                    .max_height(450.0)
+                    .show(ui, |ui| {
+                        for e in entries {
+                            ui.horizontal(|ui| {
+                                ui.label(RichText::new(&e.created_at).monospace().small());
+                                ui.label(RichText::new(&e.username).strong());
+                                ui.label(RichText::new(&e.action).color(ACCENT));
+                                ui.label(&e.detail);
                             });
-                    }
-                    Err(e) => {
-                        ui.colored_label(MOTION_RED, format!("Could not load audit log: {e}"));
-                    }
-                }
-                ui.add_space(8.0);
-                if ui.button("Close").clicked() {
-                    close = true;
-                }
-            });
-        if !open || close {
-            self.show_audit = false;
+                        }
+                    });
+            }
+            Err(e) => {
+                ui.colored_label(MOTION_RED, format!("Could not load audit log: {e}"));
+            }
         }
     }
+
 }
 
 impl Drop for RustWatchApp {
@@ -2668,6 +2764,158 @@ impl eframe::App for RustWatchApp {
 // ---------------------------------------------------------------------------
 // Small helpers
 // ---------------------------------------------------------------------------
+
+fn nav_item(ui: &mut egui::Ui, page: &mut Page, target: Page) {
+    let selected = *page == target;
+    let mut text = RichText::new(target.title()).size(15.0);
+    if selected {
+        text = text.strong().color(ACCENT);
+    }
+    let button = egui::Button::new(text)
+        .fill(if selected {
+            ui.visuals().widgets.inactive.bg_fill
+        } else {
+            Color32::TRANSPARENT
+        })
+        .stroke(if selected {
+            Stroke::new(1.0_f32, ACCENT)
+        } else {
+            Stroke::NONE
+        })
+        .min_size(Vec2::new(ui.available_width(), 32.0));
+    if ui.add(button).clicked() {
+        *page = target;
+    }
+}
+
+fn window_button(ui: &mut egui::Ui, glyph: WinGlyph, tip: &str) -> bool {
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(36.0, 26.0), Sense::click());
+    let hovered = resp.hovered();
+    let bg = if hovered {
+        match glyph {
+            WinGlyph::Close => Color32::from_rgb(190, 52, 52),
+            _ => ui.visuals().widgets.hovered.bg_fill,
+        }
+    } else {
+        Color32::TRANSPARENT
+    };
+    let color = if hovered && matches!(glyph, WinGlyph::Close) {
+        Color32::WHITE
+    } else {
+        ui.visuals().text_color()
+    };
+    let painter = ui.painter();
+    painter.rect_filled(rect, CornerRadius::same(4), bg);
+    let c = rect.center();
+    let stroke = Stroke::new(1.4_f32, color);
+    let r = 4.5_f32;
+    match glyph {
+        WinGlyph::Minimize => {
+            painter.line_segment(
+                [
+                    egui::pos2(c.x - r - 1.0, c.y),
+                    egui::pos2(c.x + r + 1.0, c.y),
+                ],
+                stroke,
+            );
+        }
+        WinGlyph::Maximize => {
+            painter.rect_stroke(
+                egui::Rect::from_center_size(c, Vec2::new(9.0, 9.0)),
+                CornerRadius::same(0),
+                stroke,
+                egui::StrokeKind::Inside,
+            );
+        }
+        WinGlyph::Close => {
+            painter.line_segment(
+                [egui::pos2(c.x - r, c.y - r), egui::pos2(c.x + r, c.y + r)],
+                stroke,
+            );
+            painter.line_segment(
+                [egui::pos2(c.x + r, c.y - r), egui::pos2(c.x - r, c.y + r)],
+                stroke,
+            );
+        }
+    }
+    resp.on_hover_text(tip).clicked()
+}
+
+/// Invisible resize strips on the window edges for the borderless window.
+fn window_resize_edges(ctx: &egui::Context) {
+    use egui::ResizeDirection as D;
+    let s = ctx.screen_rect();
+    if s.width() < 200.0 || s.height() < 200.0 {
+        return;
+    }
+    let t = 5.0_f32;
+    let c = 10.0_f32;
+    let rects: [(D, egui::Rect); 8] = [
+        (
+            D::North,
+            egui::Rect::from_min_max(
+                egui::pos2(s.min.x + c, s.min.y),
+                egui::pos2(s.max.x - c, s.min.y + t),
+            ),
+        ),
+        (
+            D::South,
+            egui::Rect::from_min_max(
+                egui::pos2(s.min.x + c, s.max.y - t),
+                egui::pos2(s.max.x - c, s.max.y),
+            ),
+        ),
+        (
+            D::West,
+            egui::Rect::from_min_max(
+                egui::pos2(s.min.x, s.min.y + c),
+                egui::pos2(s.min.x + t, s.max.y - c),
+            ),
+        ),
+        (
+            D::East,
+            egui::Rect::from_min_max(
+                egui::pos2(s.max.x - t, s.min.y + c),
+                egui::pos2(s.max.x, s.max.y - c),
+            ),
+        ),
+        (D::NorthWest, egui::Rect::from_min_size(s.min, Vec2::splat(c))),
+        (
+            D::NorthEast,
+            egui::Rect::from_min_max(
+                egui::pos2(s.max.x - c, s.min.y),
+                egui::pos2(s.max.x, s.min.y + c),
+            ),
+        ),
+        (
+            D::SouthWest,
+            egui::Rect::from_min_max(
+                egui::pos2(s.min.x, s.max.y - c),
+                egui::pos2(s.min.x + c, s.max.y),
+            ),
+        ),
+        (
+            D::SouthEast,
+            egui::Rect::from_min_max(
+                egui::pos2(s.max.x - c, s.max.y - c),
+                s.max,
+            ),
+        ),
+    ];
+    for (i, (dir, rect)) in rects.into_iter().enumerate() {
+        let id = egui::Id::new(("rw_resize_edge", i));
+        let resp = egui::Area::new(id)
+            .order(egui::Order::Foreground)
+            .fixed_pos(rect.min)
+            .show(ctx, |ui| {
+                ui.allocate_exact_size(rect.size(), Sense::click_and_drag()).1
+            })
+            .inner;
+        if resp.drag_started() {
+            ctx.send_viewport_cmd(egui::ViewportCommand::BeginResize(dir));
+        }
+    }
+}
 
 fn form_field(
     ui: &mut egui::Ui,

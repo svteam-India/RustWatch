@@ -45,6 +45,7 @@ fn main() -> eframe::Result<()> {
         viewport: egui::ViewportBuilder::default()
             .with_title("RustWatch")
             .with_icon(icon)
+            .with_decorations(false)
             .with_min_inner_size([900.0, 600.0])
             .with_maximized(true),
         ..Default::default()
