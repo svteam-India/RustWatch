@@ -1112,6 +1112,7 @@ impl RustWatchApp {
     fn cameras_page(&mut self, ui: &mut egui::Ui, role: Role) {
         let mut layout = self.layout;
         let mut open_add = false;
+        let mut snapshot_all = false;
         ui.horizontal_wrapped(|ui| {
             ui.label(RichText::new("Layout:").color(Color32::from_gray(170)));
             for l in [GridLayout::One, GridLayout::Two, GridLayout::Three] {
@@ -1139,6 +1140,14 @@ impl RustWatchApp {
                 {
                     self.show_format_help = true;
                 }
+                ui.separator();
+                if ui
+                    .button("Snapshot All")
+                    .on_hover_text("Save one snapshot from every connected camera.")
+                    .clicked()
+                {
+                    snapshot_all = true;
+                }
             }
             if role.can_manage_cameras() {
                 ui.separator();
@@ -1163,6 +1172,49 @@ impl RustWatchApp {
             self.test_rx = None;
             self.discovered.clear();
             self.discover_rx = None;
+        }
+        if snapshot_all {
+            let actor = self
+                .session
+                .as_ref()
+                .map(|s| s.user.username.clone())
+                .unwrap_or_else(|| "system".to_string());
+            let list: Vec<(String, bool, Option<std::sync::Arc<camera::Frame>>)> = self
+                .cameras
+                .iter()
+                .map(|v| {
+                    (
+                        v.stream.source.name.clone(),
+                        v.timestamp_overlay,
+                        v.stream.latest_frame(),
+                    )
+                })
+                .collect();
+            let mut saved = 0usize;
+            let mut failed = 0usize;
+            for (name, overlay, frame) in list {
+                match frame {
+                    Some(frame) => match camera::save_snapshot(&name, &frame, overlay) {
+                        Ok(_) => {
+                            saved += 1;
+                            let _ = self.db.log_action(
+                                &actor,
+                                "snapshot",
+                                &format!("Snapshot saved for '{name}' (Snapshot All)"),
+                            );
+                        }
+                        Err(_) => failed += 1,
+                    },
+                    None => failed += 1,
+                }
+            }
+            if failed == 0 {
+                self.set_notice(format!("Saved snapshots from {saved} camera(s)."));
+            } else {
+                self.set_notice(format!(
+                    "Saved snapshots from {saved} camera(s). {failed} camera(s) had no frame."
+                ));
+            }
         }
 
         // Group filter: All, or one chip for each camera group.
