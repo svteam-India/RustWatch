@@ -1070,6 +1070,86 @@ fn test_source(kind: CameraKind, source: &str) -> Result<String, String> {
     }
 }
 
+/// Cut a short clip from a recording file. Runs on a background thread.
+pub fn start_clip_export(
+    src: PathBuf,
+    start_secs: f64,
+    duration_secs: f64,
+) -> mpsc::Receiver<Result<PathBuf, String>> {
+    let (tx, rx) = mpsc::channel();
+    let _ = thread::Builder::new()
+        .name("rustwatch-clip".into())
+        .spawn(move || {
+            let _ = tx.send(export_clip(&src, start_secs, duration_secs));
+        });
+    rx
+}
+
+fn export_clip(src: &Path, start_secs: f64, duration_secs: f64) -> Result<PathBuf, String> {
+    if !src.is_file() {
+        return Err("Recording file not found.".to_string());
+    }
+    let dir = paths::recordings_dir().join("clips");
+    std::fs::create_dir_all(&dir).map_err(|e| format!("cannot create clips dir: {e}"))?;
+    let stem = src.file_stem().and_then(|s| s.to_str()).unwrap_or("recording");
+    let name = sanitize_name(&format!(
+        "{stem}_clip_{}s_{}s",
+        start_secs.round() as u64,
+        duration_secs.round() as u64
+    ));
+    let out = dir.join(format!("{name}.mp4"));
+    let run = |reencode: bool| -> Result<std::process::Output, String> {
+        let mut cmd = ffmpeg_command();
+        cmd.arg("-hide_banner")
+            .arg("-loglevel")
+            .arg("error")
+            .arg("-y")
+            .arg("-ss")
+            .arg(format!("{start_secs:.3}"))
+            .arg("-t")
+            .arg(format!("{duration_secs:.3}"))
+            .arg("-i")
+            .arg(src);
+        if reencode {
+            cmd.arg("-c:v")
+                .arg("libx264")
+                .arg("-preset")
+                .arg("ultrafast")
+                .arg("-pix_fmt")
+                .arg("yuv420p");
+        } else {
+            cmd.arg("-c").arg("copy");
+        }
+        cmd.arg("-an")
+            .arg("-movflags")
+            .arg("+faststart")
+            .arg(&out)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped());
+        cmd.output().map_err(|e| {
+            format!("ffmpeg not found (missing ffmpeg.exe next to RustWatch.exe or on PATH: {e})")
+        })
+    };
+    let mut output = run(false)?;
+    if !output.status.success() {
+        // Some formats cannot be copied into MP4: encode the clip again.
+        output = run(true)?;
+    }
+    if !output.status.success() {
+        let err = String::from_utf8_lossy(&output.stderr);
+        let line = err
+            .lines()
+            .map(str::trim)
+            .filter(|l| !l.is_empty())
+            .last()
+            .unwrap_or("ffmpeg failed");
+        let _ = std::fs::remove_file(&out);
+        return Err(line.chars().take(160).collect());
+    }
+    Ok(out)
+}
+
 /// Save the frame as a timestamped PNG in the `snapshots/` folder of the data directory.
 pub fn save_snapshot(camera_name: &str, frame: &Frame) -> Result<PathBuf, String> {
     let dir = paths::snapshots_dir();

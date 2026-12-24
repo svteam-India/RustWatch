@@ -227,6 +227,10 @@ pub struct RustWatchApp {
     recording_files: Vec<std::path::PathBuf>,
     recordings_error: Option<String>,
     timeline_selected: Option<std::path::PathBuf>,
+    clip_start: f64,
+    clip_duration: f64,
+    clip_rx: Option<Receiver<Result<std::path::PathBuf, String>>>,
+    clip_running: bool,
     gallery_files: Vec<std::path::PathBuf>,
     gallery_selected: Option<std::path::PathBuf>,
     gallery_texture: Option<TextureHandle>,
@@ -340,6 +344,10 @@ impl RustWatchApp {
             recording_files: Vec::new(),
             recordings_error: None,
             timeline_selected: None,
+            clip_start: 0.0,
+            clip_duration: 10.0,
+            clip_rx: None,
+            clip_running: false,
             gallery_files: Vec::new(),
             gallery_selected: None,
             gallery_texture: None,
@@ -2171,7 +2179,31 @@ impl RustWatchApp {
         let mut refresh = false;
         let mut play: Option<std::path::PathBuf> = None;
         let mut open_folder = false;
-        ui.set_max_width(820.0);
+        let mut clip_result: Option<Result<std::path::PathBuf, String>> = None;
+        let mut clip_done = false;
+        if let Some(rx) = &self.clip_rx {
+            match rx.try_recv() {
+                Ok(res) => {
+                    clip_result = Some(res);
+                    clip_done = true;
+                }
+                Err(TryRecvError::Empty) => {
+                    ui.ctx().request_repaint_after(Duration::from_millis(150));
+                }
+                Err(TryRecvError::Disconnected) => clip_done = true,
+            }
+        }
+        if clip_done {
+            self.clip_rx = None;
+            self.clip_running = false;
+        }
+        if let Some(res) = clip_result {
+            match res {
+                Ok(path) => self.set_notice(format!("Clip saved: {}", path.display())),
+                Err(e) => self.recordings_error = Some(format!("Clip export failed: {e}")),
+            }
+        }
+        ui.set_max_width(900.0);
         ui.horizontal(|ui| {
             if ui.button("Refresh").clicked() {
                 refresh = true;
@@ -2286,6 +2318,37 @@ impl RustWatchApp {
                     ui.label(RichText::new(format!("Selected: {name}")).strong());
                     if ui.button("Play Selected").clicked() {
                         play = Some(sel.clone());
+                    }
+                });
+                ui.horizontal(|ui| {
+                    ui.label("Clip start (s):");
+                    ui.add(
+                        egui::DragValue::new(&mut self.clip_start)
+                            .range(0.0..=86400.0)
+                            .speed(1.0),
+                    );
+                    ui.label("Length (s):");
+                    ui.add(
+                        egui::DragValue::new(&mut self.clip_duration)
+                            .range(1.0..=3600.0)
+                            .speed(1.0),
+                    );
+                    let label = if self.clip_running {
+                        "Exporting..."
+                    } else {
+                        "Export Clip"
+                    };
+                    if ui
+                        .add_enabled(!self.clip_running, egui::Button::new(label))
+                        .on_hover_text("Save this part of the recording as a short MP4 clip.")
+                        .clicked()
+                        && self.clip_rx.is_none()
+                    {
+                        let start = self.clip_start.max(0.0);
+                        let dur = self.clip_duration.max(1.0);
+                        self.clip_rx = Some(camera::start_clip_export(sel.clone(), start, dur));
+                        self.clip_running = true;
+                        self.recordings_error = None;
                     }
                 });
             }
