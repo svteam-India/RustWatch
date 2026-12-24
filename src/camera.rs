@@ -203,6 +203,7 @@ pub enum StreamStatus {
     Connected,
     Reconnecting(String),
     Error(String),
+    Stopped,
 }
 
 impl StreamStatus {
@@ -212,6 +213,7 @@ impl StreamStatus {
             StreamStatus::Connected => "Connected",
             StreamStatus::Reconnecting(_) => "Reconnecting",
             StreamStatus::Error(_) => "Error",
+            StreamStatus::Stopped => "Stopped",
         }
     }
 
@@ -243,6 +245,7 @@ pub struct CameraStream {
     split_minutes: Arc<AtomicU32>,
     split_mb: Arc<AtomicU32>,
     overlay_ts: Arc<AtomicBool>,
+    enabled: Arc<AtomicBool>,
     stop: Arc<AtomicBool>,
 }
 
@@ -258,6 +261,7 @@ impl CameraStream {
         let split_minutes = Arc::new(AtomicU32::new(0));
         let split_mb = Arc::new(AtomicU32::new(0));
         let overlay_ts = Arc::new(AtomicBool::new(false));
+        let enabled = Arc::new(AtomicBool::new(true));
         let stop = Arc::new(AtomicBool::new(false));
 
         let worker_source = source.clone();
@@ -268,6 +272,7 @@ impl CameraStream {
         let worker_split_min = split_minutes.clone();
         let worker_split_mb = split_mb.clone();
         let worker_overlay = overlay_ts.clone();
+        let worker_enabled = enabled.clone();
         let worker_stop = stop.clone();
         rt.spawn(async move {
             run_camera(
@@ -281,6 +286,7 @@ impl CameraStream {
                 worker_split_min,
                 worker_split_mb,
                 worker_overlay,
+                worker_enabled,
                 worker_stop,
             )
             .await;
@@ -297,6 +303,7 @@ impl CameraStream {
             split_minutes,
             split_mb,
             overlay_ts,
+            enabled,
             stop,
         }
     }
@@ -345,6 +352,15 @@ impl CameraStream {
         self.overlay_ts.store(on, Ordering::Relaxed);
     }
 
+    /// Start or stop the camera worker (off = no connection, no ffmpeg).
+    pub fn set_enabled(&self, on: bool) {
+        self.enabled.store(on, Ordering::Relaxed);
+    }
+
+    pub fn is_enabled(&self) -> bool {
+        self.enabled.load(Ordering::Relaxed)
+    }
+
     #[cfg(test)]
     pub fn record_format(&self) -> RecordFormat {
         RecordFormat::from_u8(self.record_format.load(Ordering::Relaxed))
@@ -388,6 +404,7 @@ async fn run_camera(
     split_minutes: Arc<AtomicU32>,
     split_mb: Arc<AtomicU32>,
     overlay_ts: Arc<AtomicBool>,
+    enabled: Arc<AtomicBool>,
     stop: Arc<AtomicBool>,
 ) {
     match source.kind {
@@ -403,6 +420,7 @@ async fn run_camera(
                 split_minutes,
                 split_mb,
                 overlay_ts,
+                enabled,
                 stop,
             )
             .await
@@ -419,6 +437,7 @@ async fn run_camera(
                 split_minutes,
                 split_mb,
                 overlay_ts,
+                enabled,
                 stop,
             )
             .await
@@ -438,9 +457,14 @@ async fn run_test_pattern(
     split_minutes: Arc<AtomicU32>,
     split_mb: Arc<AtomicU32>,
     overlay_ts: Arc<AtomicBool>,
+    enabled: Arc<AtomicBool>,
     stop: Arc<AtomicBool>,
 ) {
-    tx_status.send_replace(StreamStatus::Connected);
+    tx_status.send_replace(if enabled.load(Ordering::Relaxed) {
+        StreamStatus::Connected
+    } else {
+        StreamStatus::Stopped
+    });
     let period = Duration::from_millis(1000 / TARGET_FPS);
     let mut ticker = tokio::time::interval(period);
     ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
@@ -452,6 +476,12 @@ async fn run_test_pattern(
         ticker.tick().await;
         if stop.load(Ordering::Relaxed) {
             break;
+        }
+        if !enabled.load(Ordering::Relaxed) {
+            recorder.stop();
+            tx_frames.send_replace(None);
+            tx_status.send_replace(StreamStatus::Stopped);
+            continue;
         }
         let t = start.elapsed().as_secs_f32();
         let frame = Arc::new(generate_test_pattern(seq, t));
@@ -484,6 +514,7 @@ async fn run_ffmpeg_loop(
     split_minutes: Arc<AtomicU32>,
     split_mb: Arc<AtomicU32>,
     overlay_ts: Arc<AtomicBool>,
+    enabled: Arc<AtomicBool>,
     stop: Arc<AtomicBool>,
 ) {
     // RTSP: start with UDP (the RTSP default). If that gives no video, the
@@ -493,6 +524,14 @@ async fn run_ffmpeg_loop(
     loop {
         if stop.load(Ordering::Relaxed) {
             break;
+        }
+        if !enabled.load(Ordering::Relaxed) {
+            tx_frames.send_replace(None);
+            tx_status.send_replace(StreamStatus::Stopped);
+            while !stop.load(Ordering::Relaxed) && !enabled.load(Ordering::Relaxed) {
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+            continue;
         }
         tx_frames.send_replace(None);
         tx_status.send_replace(StreamStatus::Connecting);
@@ -507,6 +546,7 @@ async fn run_ffmpeg_loop(
         let spm = split_minutes.clone();
         let spb = split_mb.clone();
         let ovl = overlay_ts.clone();
+        let ena = enabled.clone();
         let st = stop.clone();
         let udp = rtsp_udp;
         let delivered = Arc::new(AtomicBool::new(false));
@@ -525,6 +565,7 @@ async fn run_ffmpeg_loop(
                 &spm,
                 &spb,
                 &ovl,
+                &ena,
                 &st,
                 udp,
                 &delivered_worker,
@@ -534,6 +575,11 @@ async fn run_ffmpeg_loop(
 
         if stop.load(Ordering::Relaxed) {
             break;
+        }
+        if !enabled.load(Ordering::Relaxed) {
+            tx_frames.send_replace(None);
+            tx_status.send_replace(StreamStatus::Stopped);
+            continue;
         }
         if source.kind == CameraKind::Rtsp && !delivered.load(Ordering::Relaxed) {
             rtsp_udp = !rtsp_udp;
@@ -607,6 +653,7 @@ fn ffmpeg_reader(
     split_minutes: &Arc<AtomicU32>,
     split_mb: &Arc<AtomicU32>,
     overlay_ts: &Arc<AtomicBool>,
+    enabled: &Arc<AtomicBool>,
     stop: &Arc<AtomicBool>,
     rtsp_udp: bool,
     delivered: &Arc<AtomicBool>,
@@ -707,7 +754,7 @@ fn ffmpeg_reader(
     let mut last_frame_at = Instant::now();
 
     let outcome: Result<(), String> = loop {
-        if stop.load(Ordering::Relaxed) {
+        if stop.load(Ordering::Relaxed) || !enabled.load(Ordering::Relaxed) {
             break Ok(());
         }
         let chunk = match rx_chunk.recv_timeout(Duration::from_millis(50)) {
@@ -956,6 +1003,12 @@ impl Recorder {
         self.path = Some(path);
         self.started = Some(Instant::now());
         Ok(())
+    }
+
+    /// Stop recording because the camera was stopped by the user.
+    fn stop(&mut self) {
+        self.finish();
+        self.failed = false;
     }
 
     /// Close the input pipe so ffmpeg writes the file index and exits.

@@ -108,6 +108,7 @@ struct CameraView {
     auto_recording: bool,
     snapshot_on_motion: bool,
     timestamp_overlay: bool,
+    start_on_launch: bool,
     threshold: f32,
     zone: [f32; 4],
     show_zone: bool,
@@ -141,6 +142,7 @@ impl CameraView {
             auto_recording: false,
             snapshot_on_motion: false,
             timestamp_overlay: false,
+            start_on_launch: true,
             threshold: 2.0,
             zone: [0.0, 0.0, 1.0, 1.0],
             show_zone: false,
@@ -165,7 +167,7 @@ impl CameraView {
         let now_down = matches!(
             status,
             StreamStatus::Connecting | StreamStatus::Reconnecting(_) | StreamStatus::Error(_)
-        );
+        ) && !matches!(status, StreamStatus::Stopped);
         if was_up && now_down {
             self.reconnects += 1;
         }
@@ -559,7 +561,16 @@ impl RustWatchApp {
                     stream.set_record_format(self.record_format);
                     stream.set_filename_template(&self.filename_template);
                     stream.set_split(self.split_minutes, self.split_mb);
+                    let start_on = self
+                        .db
+                        .setting(&format!("start_on_launch_{}", rec.id))
+                        .ok()
+                        .flatten()
+                        .map(|v| v != "0")
+                        .unwrap_or(true);
+                    stream.set_enabled(start_on);
                     let mut view = CameraView::new(stream);
+                    view.start_on_launch = start_on;
                     view.ptz_url = rec.ptz_url;
                     view.auto_record = self
                         .db
@@ -1423,6 +1434,8 @@ impl RustWatchApp {
         let mut edit = false;
         let mut auto_record_changed: Option<bool> = None;
         let mut snapshot_motion_changed: Option<bool> = None;
+        let mut toggle_camera = false;
+        let mut start_on_changed: Option<bool> = None;
         let mut timestamp_changed: Option<bool> = None;
         let mut auto_event: Option<bool> = None;
         let mut motion_snap: Option<(String, Result<std::path::PathBuf, String>)> = None;
@@ -1603,6 +1616,7 @@ impl RustWatchApp {
                                     WARN_AMBER
                                 }
                                 StreamStatus::Error(_) => MOTION_RED,
+                                StreamStatus::Stopped => Color32::from_gray(140),
                             };
                             let (dot_rect, _) =
                                 ui.allocate_exact_size(Vec2::new(12.0, 12.0), Sense::hover());
@@ -1660,6 +1674,7 @@ impl RustWatchApp {
                                 StreamStatus::Reconnecting(e) if !e.is_empty() => {
                                     format!("Reconnecting... ({e})")
                                 }
+                                StreamStatus::Stopped => "Camera stopped.".to_string(),
                                 _ => "Waiting for video...".to_string(),
                             };
                             ui.painter().text(
@@ -1795,8 +1810,36 @@ impl RustWatchApp {
                             });
                         }
                     });
-                    ui.horizontal(|ui| {
+                    ui.horizontal_wrapped(|ui| {
                         let view = &mut self.cameras[idx];
+                        let running = view.stream.is_enabled();
+                        let cam_btn = if running {
+                            egui::Button::new("Stop")
+                        } else {
+                            egui::Button::new(RichText::new("Start").strong())
+                                .fill(Color32::from_rgb(38, 96, 160))
+                        };
+                        if role.can_operate()
+                            && ui
+                                .add(cam_btn)
+                                .on_hover_text(if running {
+                                    "Stop this camera stream."
+                                } else {
+                                    "Start this camera stream."
+                                })
+                                .clicked()
+                        {
+                            toggle_camera = true;
+                        }
+                        if ui
+                            .checkbox(&mut view.start_on_launch, "Start on launch")
+                            .on_hover_text(
+                                "Start this camera by itself when the app opens and you sign in.",
+                            )
+                            .changed()
+                        {
+                            start_on_changed = Some(view.start_on_launch);
+                        }
                         if view.motion_enabled
                             && ui
                                 .checkbox(&mut view.auto_record, "Auto-record on motion")
@@ -1850,6 +1893,27 @@ impl RustWatchApp {
             let id = self.cameras[idx].stream.source.id;
             let _ = self.db.set_setting(
                 &format!("auto_record_{id}"),
+                if on { "1" } else { "0" },
+            );
+        }
+        if toggle_camera {
+            let name = self.cameras[idx].stream.source.name.clone();
+            let on = !self.cameras[idx].stream.is_enabled();
+            self.cameras[idx].stream.set_enabled(on);
+            let _ = self.db.log_action(
+                &actor,
+                if on { "camera_start" } else { "camera_stop" },
+                &format!("Camera '{name}' {}", if on { "started" } else { "stopped" }),
+            );
+            self.set_notice(format!(
+                "Camera '{name}' {}.",
+                if on { "started" } else { "stopped" }
+            ));
+        }
+        if let Some(on) = start_on_changed {
+            let id = self.cameras[idx].stream.source.id;
+            let _ = self.db.set_setting(
+                &format!("start_on_launch_{id}"),
                 if on { "1" } else { "0" },
             );
         }
@@ -2212,7 +2276,16 @@ impl RustWatchApp {
                     stream.set_record_format(self.record_format);
                     stream.set_filename_template(&self.filename_template);
                     stream.set_split(self.split_minutes, self.split_mb);
+                    let start_on = self
+                        .db
+                        .setting(&format!("start_on_launch_{}", rec.id))
+                        .ok()
+                        .flatten()
+                        .map(|v| v != "0")
+                        .unwrap_or(true);
+                    stream.set_enabled(start_on);
                     let mut view = CameraView::new(stream);
+                    view.start_on_launch = start_on;
                     view.ptz_url = rec.ptz_url;
                     view.auto_record = self
                         .db
@@ -3171,7 +3244,16 @@ impl RustWatchApp {
                         stream.set_record_format(self.record_format);
                         stream.set_filename_template(&self.filename_template);
                         stream.set_split(self.split_minutes, self.split_mb);
+                        let start_on = self
+                            .db
+                            .setting(&format!("start_on_launch_{id}"))
+                            .ok()
+                            .flatten()
+                            .map(|v| v != "0")
+                            .unwrap_or(true);
+                        stream.set_enabled(start_on);
                         let mut view = CameraView::new(stream);
+                        view.start_on_launch = start_on;
                         view.ptz_url = ptz_url.clone();
                         view.group = group.clone();
                         self.cameras[pos] = view;
