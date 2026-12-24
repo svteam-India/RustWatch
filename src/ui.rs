@@ -104,6 +104,8 @@ struct CameraView {
     fps_window: Instant,
     fps: f32,
     motion_enabled: bool,
+    auto_record: bool,
+    auto_recording: bool,
     threshold: f32,
     zone: [f32; 4],
     show_zone: bool,
@@ -132,6 +134,8 @@ impl CameraView {
             fps_window: Instant::now(),
             fps: 0.0,
             motion_enabled: false,
+            auto_record: false,
+            auto_recording: false,
             threshold: 2.0,
             zone: [0.0, 0.0, 1.0, 1.0],
             show_zone: false,
@@ -520,6 +524,13 @@ impl RustWatchApp {
                     stream.set_filename_template(&self.filename_template);
                     let mut view = CameraView::new(stream);
                     view.ptz_url = rec.ptz_url;
+                    view.auto_record = self
+                        .db
+                        .setting(&format!("auto_record_{}", rec.id))
+                        .ok()
+                        .flatten()
+                        .map(|v| v == "1")
+                        .unwrap_or(false);
                     view.schedule = self
                         .db
                         .setting(&format!("schedule_{}", rec.id))
@@ -1221,6 +1232,8 @@ impl RustWatchApp {
         let mut toggle_rec = false;
         let mut ask_delete = false;
         let mut edit = false;
+        let mut auto_record_changed: Option<bool> = None;
+        let mut auto_event: Option<bool> = None;
 
         // 1. Pull the newest frame from the channel and update FPS + motion.
         {
@@ -1255,6 +1268,11 @@ impl RustWatchApp {
                         view.diff = score;
                         if score > view.threshold {
                             view.last_motion = Some(Instant::now());
+                            if view.auto_record && !view.stream.is_recording() {
+                                view.stream.set_recording(true);
+                                view.auto_recording = true;
+                                auto_event = Some(true);
+                            }
                             let alert_due = view
                                 .last_alert
                                 .map(|t| t.elapsed().as_secs() >= 10)
@@ -1287,11 +1305,47 @@ impl RustWatchApp {
                 }
             }
 
+            // Auto-recording stops itself 10 seconds after motion ends.
+            if view.auto_recording && !view.stream.is_recording() {
+                view.auto_recording = false;
+            }
+            if view.auto_recording {
+                let quiet = view
+                    .last_motion
+                    .map(|t| t.elapsed().as_secs_f32() > 10.0)
+                    .unwrap_or(true);
+                if quiet {
+                    view.stream.set_recording(false);
+                    view.auto_recording = false;
+                    auto_event = Some(false);
+                }
+            }
+
             let elapsed = view.fps_window.elapsed().as_secs_f32();
             if elapsed >= 1.0 {
                 view.fps = view.fps_frames as f32 / elapsed;
                 view.fps_frames = 0;
                 view.fps_window = Instant::now();
+            }
+        }
+        if let Some(on) = auto_event {
+            let name = self.cameras[idx].stream.source.name.clone();
+            let _ = self.db.log_action(
+                &actor,
+                if on { "recording_start" } else { "recording_stop" },
+                &format!(
+                    "Auto-recording {} for '{name}' (motion)",
+                    if on { "started" } else { "stopped" }
+                ),
+            );
+            if on {
+                self.set_notice(format!(
+                    "Auto-recording started for '{name}' (motion detected)."
+                ));
+            } else {
+                self.set_notice(format!(
+                    "Auto-recording stopped for '{name}' (motion ended)."
+                ));
             }
         }
 
@@ -1525,6 +1579,20 @@ impl RustWatchApp {
                             });
                         }
                     });
+                    if self.cameras[idx].motion_enabled {
+                        ui.horizontal(|ui| {
+                            let view = &mut self.cameras[idx];
+                            if ui
+                                .checkbox(&mut view.auto_record, "Auto-record on motion")
+                                .on_hover_text(
+                                    "Start recording when motion is seen. Stop 10 seconds after motion ends.",
+                                )
+                                .changed()
+                            {
+                                auto_record_changed = Some(view.auto_record);
+                            }
+                        });
+                    }
                 });
             });
 
@@ -1542,9 +1610,17 @@ impl RustWatchApp {
                 None => self.set_notice("No frame available for snapshot."),
             }
         }
+        if let Some(on) = auto_record_changed {
+            let id = self.cameras[idx].stream.source.id;
+            let _ = self.db.set_setting(
+                &format!("auto_record_{id}"),
+                if on { "1" } else { "0" },
+            );
+        }
         if toggle_rec {
             let name = self.cameras[idx].stream.source.name.clone();
             let on = !self.cameras[idx].stream.is_recording();
+            self.cameras[idx].auto_recording = false;
             self.cameras[idx].stream.set_recording(on);
             let _ = self.db.log_action(
                 &actor,
@@ -1885,6 +1961,13 @@ impl RustWatchApp {
                     stream.set_filename_template(&self.filename_template);
                     let mut view = CameraView::new(stream);
                     view.ptz_url = rec.ptz_url;
+                    view.auto_record = self
+                        .db
+                        .setting(&format!("auto_record_{}", rec.id))
+                        .ok()
+                        .flatten()
+                        .map(|v| v == "1")
+                        .unwrap_or(false);
                     self.cameras.push(view);
                     added += 1;
                 }
