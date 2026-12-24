@@ -12,6 +12,7 @@ mod discovery;
 mod integrity;
 mod paths;
 mod ui;
+mod webview;
 
 use eframe::egui;
 

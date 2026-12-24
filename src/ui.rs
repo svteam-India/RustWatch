@@ -222,6 +222,11 @@ pub struct RustWatchApp {
     split_minutes: u32,
     split_mb: u32,
     alerts: AlertConfig,
+    web_enabled: bool,
+    web_port: u16,
+    web_view: Option<crate::webview::WebView>,
+    web_error: Option<String>,
+    web_last_update: Instant,
 
     // Setup / login form
     form_user: String,
@@ -324,6 +329,19 @@ impl RustWatchApp {
             smtp_pass: setting_str("alert_smtp_pass"),
             email_to: setting_str("alert_email_to"),
         };
+        let web_enabled = db
+            .setting("web_enabled")
+            .ok()
+            .flatten()
+            .map(|v| v == "1")
+            .unwrap_or(false);
+        let web_port = db
+            .setting("web_port")
+            .ok()
+            .flatten()
+            .and_then(|s| s.parse::<u16>().ok())
+            .filter(|p| *p >= 1024)
+            .unwrap_or(8088);
         cc.egui_ctx
             .set_visuals(if dark_theme { egui::Visuals::dark() } else { egui::Visuals::light() });
         let screen = match db.user_count() {
@@ -351,7 +369,7 @@ impl RustWatchApp {
             TextureOptions::LINEAR,
         ));
 
-        Self {
+        let mut app = Self {
             db,
             rt: Some(rt),
             screen,
@@ -386,6 +404,11 @@ impl RustWatchApp {
             split_minutes,
             split_mb,
             alerts,
+            web_enabled,
+            web_port,
+            web_view: None,
+            web_error: None,
+            web_last_update: Instant::now(),
             page: Page::Cameras,
             maximized: true,
             group_filter: "All".to_string(),
@@ -410,6 +433,27 @@ impl RustWatchApp {
             integrity_report: None,
             integrity_ok_at: None,
             integrity_dismissed: false,
+        };
+        app.apply_web_view();
+        app
+    }
+
+    fn apply_web_view(&mut self) {
+        self.web_view = None;
+        self.web_error = None;
+        if !self.web_enabled {
+            return;
+        }
+        match crate::webview::WebView::start(self.web_port) {
+            Ok(view) => {
+                self.web_view = Some(view);
+                self.set_notice(format!("Web view is on, port {}.", self.web_port));
+            }
+            Err(e) => {
+                self.web_error = Some(e);
+                self.web_enabled = false;
+                let _ = self.db.set_setting("web_enabled", "0");
+            }
         }
     }
 
@@ -951,6 +995,22 @@ impl RustWatchApp {
         }
 
         self.track_camera_events();
+        if let Some(web) = &self.web_view {
+            if self.web_last_update.elapsed().as_millis() >= 250 {
+                let cams: Vec<crate::webview::WebCam> = self
+                    .cameras
+                    .iter()
+                    .map(|v| crate::webview::WebCam {
+                        id: v.stream.source.id,
+                        name: v.stream.source.name.clone(),
+                        status: v.stream.status().label().to_string(),
+                        frame: v.stream.latest_frame(),
+                    })
+                    .collect();
+                web.update(cams);
+                self.web_last_update = Instant::now();
+            }
+        }
 
         egui::CentralPanel::default().show(ctx, |ui| {
             match self.page {
@@ -1388,6 +1448,8 @@ impl RustWatchApp {
         let mut template_changed = false;
         let mut split_changed = false;
         let mut alerts_changed = false;
+        let mut web_enabled_local = self.web_enabled;
+        let mut web_port_local = self.web_port;
         let mut export_cams = false;
         let mut import_cams = false;
         let mut new_theme: Option<bool> = None;
@@ -1536,6 +1598,38 @@ impl RustWatchApp {
                 ui.add_space(12.0);
                 ui.separator();
                 ui.add_space(8.0);
+                ui.label(RichText::new("Remote web view").strong());
+                ui.label(
+                    RichText::new("Watch cameras from a browser on your local network. The page has no login, so turn it off when you do not need it.")
+                        .small()
+                        .color(Color32::from_gray(150)),
+                );
+                ui.checkbox(&mut web_enabled_local, "Enable web view on the local network");
+                ui.horizontal(|ui| {
+                    ui.label("Port:");
+                    ui.add(
+                        egui::DragValue::new(&mut web_port_local)
+                            .range(1024..=65535)
+                            .speed(1.0),
+                    );
+                });
+                if self.web_enabled {
+                    let url = match local_ip() {
+                        Some(ip) => format!("http://{ip}:{}/", self.web_port),
+                        None => format!("http://127.0.0.1:{}/", self.web_port),
+                    };
+                    ui.label(
+                        RichText::new(format!("Open in a browser on this network: {url}"))
+                            .strong()
+                            .color(OK_GREEN),
+                    );
+                }
+                if let Some(err) = &self.web_error {
+                    ui.colored_label(MOTION_RED, err);
+                }
+                ui.add_space(12.0);
+                ui.separator();
+                ui.add_space(8.0);
                 ui.label(RichText::new("Backup cameras").strong());
                 ui.label(
                     RichText::new("Export or import the camera list as a text file in the data folder.")
@@ -1583,6 +1677,23 @@ impl RustWatchApp {
             let _ = self.db.set_setting("alert_smtp_user", self.alerts.smtp_user.trim());
             let _ = self.db.set_setting("alert_smtp_pass", self.alerts.smtp_pass.trim());
             let _ = self.db.set_setting("alert_email_to", self.alerts.email_to.trim());
+        }
+        if web_port_local != self.web_port {
+            self.web_port = web_port_local.max(1024);
+            let _ = self
+                .db
+                .set_setting("web_port", &self.web_port.to_string());
+            if web_enabled_local == self.web_enabled {
+                self.apply_web_view();
+            }
+        }
+        if web_enabled_local != self.web_enabled {
+            self.web_enabled = web_enabled_local;
+            let _ = self.db.set_setting(
+                "web_enabled",
+                if self.web_enabled { "1" } else { "0" },
+            );
+            self.apply_web_view();
         }
         if export_cams {
             self.export_cameras();
@@ -3560,6 +3671,7 @@ impl Drop for RustWatchApp {
     fn drop(&mut self) {
         // Stop camera workers before the Tokio runtime drops, so the window
         // can close at once even when streams or ffmpeg children are active.
+        self.web_view = None;
         self.cameras.clear();
         if let Some(rt) = self.rt.take() {
             rt.shutdown_timeout(Duration::from_secs(2));
@@ -3587,6 +3699,13 @@ impl eframe::App for RustWatchApp {
 // ---------------------------------------------------------------------------
 // Small helpers
 // ---------------------------------------------------------------------------
+
+/// Best guess of this computer's local network address.
+fn local_ip() -> Option<std::net::IpAddr> {
+    let sock = std::net::UdpSocket::bind("0.0.0.0:0").ok()?;
+    sock.connect("8.8.8.8:80").ok()?;
+    sock.local_addr().ok().map(|a| a.ip())
+}
 
 fn normalize_group(s: &str) -> String {
     let t = s.trim();
