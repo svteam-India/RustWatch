@@ -226,6 +226,7 @@ pub struct RustWatchApp {
     maximized: bool,
     recording_files: Vec<std::path::PathBuf>,
     recordings_error: Option<String>,
+    timeline_selected: Option<std::path::PathBuf>,
     gallery_files: Vec<std::path::PathBuf>,
     gallery_selected: Option<std::path::PathBuf>,
     gallery_texture: Option<TextureHandle>,
@@ -338,6 +339,7 @@ impl RustWatchApp {
             maximized: true,
             recording_files: Vec::new(),
             recordings_error: None,
+            timeline_selected: None,
             gallery_files: Vec::new(),
             gallery_selected: None,
             gallery_texture: None,
@@ -2189,6 +2191,108 @@ impl RustWatchApp {
         if let Some(err) = &self.recordings_error {
             ui.colored_label(MOTION_RED, err);
         }
+        // Timeline: one block per recording, placed on a time bar.
+        ui.label(RichText::new("Timeline").strong());
+        let times: Vec<(std::path::PathBuf, chrono::DateTime<chrono::Local>)> = self
+            .recording_files
+            .iter()
+            .filter_map(|p| {
+                let modified = std::fs::metadata(p).ok()?.modified().ok()?;
+                Some((p.clone(), chrono::DateTime::<chrono::Local>::from(modified)))
+            })
+            .collect();
+        if times.is_empty() {
+            ui.label(
+                RichText::new("No recordings to show yet.")
+                    .small()
+                    .color(Color32::from_gray(150)),
+            );
+        } else {
+            let now = chrono::Local::now();
+            let earliest = times.iter().map(|(_, t)| *t).min().unwrap_or(now);
+            let start = earliest - chrono::Duration::minutes(10);
+            let end = now + chrono::Duration::minutes(5);
+            let span = (end - start).num_seconds().max(60) as f32;
+            let width = ui.available_width().min(900.0);
+            let track_bg = ui.visuals().extreme_bg_color;
+            let (rect, resp) = ui.allocate_exact_size(Vec2::new(width, 54.0), Sense::click());
+            let block_x = |when: chrono::DateTime<chrono::Local>| {
+                let frac = (((when - start).num_seconds() as f32) / span).clamp(0.0, 1.0);
+                rect.min.x + 8.0 + (rect.width() - 16.0) * frac
+            };
+            {
+                let painter = ui.painter();
+                painter.rect_filled(rect, CornerRadius::same(6), track_bg);
+                for i in 0..=4 {
+                    let frac = i as f32 / 4.0;
+                    let x = rect.min.x + 8.0 + (rect.width() - 16.0) * frac;
+                    painter.line_segment(
+                        [
+                            egui::pos2(x, rect.min.y + 20.0),
+                            egui::pos2(x, rect.max.y - 6.0),
+                        ],
+                        Stroke::new(1.0_f32, CARD_BORDER),
+                    );
+                    let t = start + chrono::Duration::seconds((span * frac) as i64);
+                    painter.text(
+                        egui::pos2(x, rect.min.y + 10.0),
+                        Align2::CENTER_CENTER,
+                        t.format("%d %b %H:%M").to_string(),
+                        FontId::proportional(10.0),
+                        Color32::from_gray(150),
+                    );
+                }
+                for (path, when) in &times {
+                    let x = block_x(*when);
+                    let selected = self.timeline_selected.as_deref() == Some(path.as_path());
+                    let block = egui::Rect::from_min_max(
+                        egui::pos2(x - 5.0, rect.min.y + 24.0),
+                        egui::pos2(x + 5.0, rect.max.y - 8.0),
+                    );
+                    painter.rect_filled(
+                        block,
+                        CornerRadius::same(2),
+                        if selected { WARN_AMBER } else { ACCENT },
+                    );
+                }
+            }
+            if resp.clicked() {
+                if let Some(pos) = resp.interact_pointer_pos() {
+                    let mut best: Option<(f32, std::path::PathBuf)> = None;
+                    for (path, when) in &times {
+                        let d = (pos.x - block_x(*when)).abs();
+                        if d <= 12.0 && best.as_ref().map(|(bd, _)| d < *bd).unwrap_or(true) {
+                            best = Some((d, path.clone()));
+                        }
+                    }
+                    if let Some((_, path)) = best {
+                        self.timeline_selected = Some(path);
+                    }
+                }
+            }
+            ui.label(
+                RichText::new("Click a block to pick a recording at that time.")
+                    .small()
+                    .color(Color32::from_gray(150)),
+            );
+        }
+        if let Some(sel) = self.timeline_selected.clone() {
+            if self.recording_files.iter().any(|p| p == &sel) {
+                let name = sel
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .unwrap_or("recording");
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new(format!("Selected: {name}")).strong());
+                    if ui.button("Play Selected").clicked() {
+                        play = Some(sel.clone());
+                    }
+                });
+            }
+        }
+        ui.add_space(6.0);
+        ui.separator();
+        ui.add_space(6.0);
         egui::ScrollArea::vertical()
             .id_salt("recordings_list")
             .max_height(450.0)
@@ -2204,8 +2308,13 @@ impl RustWatchApp {
                     let size = std::fs::metadata(path)
                         .map(|m| format!("{:.1} MB", m.len() as f64 / (1024.0 * 1024.0)))
                         .unwrap_or_default();
+                    let selected = self.timeline_selected.as_deref() == Some(path.as_path());
                     ui.horizontal(|ui| {
-                        ui.label(name);
+                        if selected {
+                            ui.label(RichText::new(name).strong().color(WARN_AMBER));
+                        } else {
+                            ui.label(name);
+                        }
                         ui.label(
                             RichText::new(size)
                                 .small()

@@ -74,6 +74,7 @@ fn test_app(db_path: &Path) -> RustWatchApp {
         maximized: false,
         recording_files: Vec::new(),
         recordings_error: None,
+        timeline_selected: None,
         gallery_files: Vec::new(),
         gallery_selected: None,
         gallery_texture: None,
