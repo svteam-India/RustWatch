@@ -3,7 +3,7 @@
 
 # RustWatch
 
-[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
+[![License: PolyForm Perimeter 1.0.1](https://img.shields.io/badge/License-PolyForm%20Perimeter%201.0.1-orange.svg)](LICENSE)
 [![Latest release](https://img.shields.io/github/v/release/svteam-India/RustWatch?include_prereleases&label=release)](https://github.com/svteam-India/RustWatch/releases/latest)
 [![Build and Release](https://github.com/svteam-India/RustWatch/actions/workflows/release.yml/badge.svg)](https://github.com/svteam-India/RustWatch/actions/workflows/release.yml)
 [![Platform: Windows x64, Windows ARM64, Linux x64, macOS ARM64](https://img.shields.io/badge/platform-Windows%20x64%20%7C%20Windows%20ARM64%20%7C%20Linux%20x64%20%7C%20macOS%20ARM64-0078D6.svg)](#download)
@@ -236,4 +236,14 @@ Done. Open `https://github.com/<your-username>/rustwatch` to see the source.
 
 ## License
 
-MIT. See [LICENSE](LICENSE).
+RustWatch uses the PolyForm Perimeter License 1.0.1 for all releases after `0.2.3-BETA`. See [LICENSE](LICENSE).
+
+Releases up to and including `0.2.3-BETA` stay under the MIT License. Copies already given to others under MIT keep that license.
+
+### Plugins
+
+Under the PolyForm Perimeter License 1.0.1:
+
+- You may make, share and sell a plugin that adds features to RustWatch, such as a new alert channel, camera type or overlay.
+- You may not make a plugin that is a practical substitute for RustWatch itself. A competing product includes a free one, one on another platform, and one that works as a plug-in.
+- If a plugin includes RustWatch code or is built from it, it must keep the license terms and the `Required Notice` line.

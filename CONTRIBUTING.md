@@ -93,4 +93,4 @@ Maintainers publish releases with one GitHub Actions workflow, **Build and Relea
 
 ## License
 
-RustWatch is released under the MIT License (see `LICENSE`). By contributing, you agree that your work is released under the same license.
+RustWatch uses the PolyForm Perimeter License 1.0.1 for all releases after `0.2.3-BETA` (see `LICENSE`). By contributing, you agree that your work is released under the same license.
